@@ -1,0 +1,24 @@
+services:
+  db:
+    image: postgres:17.7
+    environment:
+      POSTGRES_PASSWORD: probato
+    ports:
+      - "55432:5432"
+    command: ["postgres", "-c", "max_connections=200"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  # One-shot: `docker compose run --rm bench` rehearses every case inside Docker.
+  bench:
+    build: .
+    environment:
+      DATABASE_URL: postgres://postgres:probato@db:5432/postgres
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./bench/out:/app/bench/out

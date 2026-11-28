@@ -1,0 +1,246 @@
+/**
+ * Rehearse every bench case against a real Postgres:
+ * schema + seed, then the case's steps (old/new app traffic, migrations,
+ * batched backfill with an optional crash), then invariants.
+ *
+ * Usage: node bench/src/rehearse.ts [case-prefix]
+ * Env:   DATABASE_URL (default postgres://postgres:probato@localhost:55432/postgres)
+ */
+import pg from "pg";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadCases, readCaseFile, OUT_DIR, type CaseSpec, type Step } from "./cases.ts";
+import { parseQueries } from "./queries.ts";
+import { AppTraffic, type PhaseStats } from "./traffic.ts";
+
+const ADMIN_URL =
+  process.env.DATABASE_URL ?? "postgres://postgres:probato@localhost:55432/postgres";
+
+export interface StepResult {
+  index: number;
+  step: Step;
+  ok: boolean;
+  ms: number;
+  error?: string;
+  detail?: string;
+}
+
+export interface CaseResult {
+  id: string;
+  title: string;
+  steps: StepResult[];
+  traffic: Record<"old" | "new", Record<number, PhaseStats>>;
+  invariants: { name: string; ok: boolean; detail: string }[];
+  expectations: { expectation: unknown; observed: boolean }[];
+  broken: boolean;
+  postgres: string;
+}
+
+function dbUrl(name: string): string {
+  const u = new URL(ADMIN_URL);
+  u.pathname = `/${name}`;
+  return u.toString();
+}
+
+function errText(e: unknown): string {
+  const err = e as { code?: string; message: string; detail?: string };
+  return `${err.code ?? "?"} ${err.message}${err.detail ? ` (${err.detail})` : ""}`;
+}
+
+async function runFileInTransaction(url: string, sql: string): Promise<void> {
+  const c = new pg.Client({ connectionString: url, application_name: "migrate" });
+  await c.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query(sql);
+    await c.query("COMMIT");
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    await c.end();
+  }
+}
+
+/**
+ * Batched backfill job. Each batch commits on its own, then the job saves its
+ * checkpoint in a separate statement. With crashAfterBatch = k the worker dies
+ * after batch k commits and before the checkpoint is saved; a new worker
+ * resumes from the last saved checkpoint.
+ */
+async function runBackfill(
+  c: CaseSpec,
+  url: string,
+  b: Extract<Step, { backfill: unknown }>["backfill"],
+): Promise<string> {
+  const batchSql = readCaseFile(c, b.sql);
+  const log: string[] = [];
+  const setup = new pg.Client({ connectionString: url, application_name: "backfill" });
+  await setup.connect();
+  await setup.query(
+    "CREATE TABLE IF NOT EXISTS probato_job_state (job text PRIMARY KEY, last_id bigint NOT NULL, bound bigint NOT NULL)",
+  );
+  const bound = Number((await setup.query(b.boundSql)).rows[0].bound);
+  await setup.query(
+    "INSERT INTO probato_job_state (job, last_id, bound) VALUES ('backfill', 0, $1) ON CONFLICT (job) DO UPDATE SET last_id = 0, bound = $1",
+    [bound],
+  );
+  await setup.end();
+  log.push(`bound=${bound}`);
+
+  let batchNo = 0;
+  let crashed = false;
+  for (;;) {
+    const w = new pg.Client({ connectionString: url, application_name: "backfill" });
+    await w.connect();
+    const st = (await w.query("SELECT last_id, bound FROM probato_job_state WHERE job = 'backfill'")).rows[0];
+    let last = Number(st.last_id);
+    if (crashed) log.push(`resumed from checkpoint last_id=${last}`);
+    let died = false;
+    while (last < bound) {
+      const to = Math.min(last + b.batchSize, bound);
+      const r = await w.query(batchSql, [last, to]);
+      batchNo++;
+      if (!crashed && b.crashAfterBatch === batchNo) {
+        crashed = true;
+        died = true;
+        log.push(`batch ${batchNo} (${last},${to}] committed (${r.rowCount} rows); worker killed before checkpoint`);
+        break;
+      }
+      await w.query("UPDATE probato_job_state SET last_id = $1 WHERE job = 'backfill'", [to]);
+      last = to;
+    }
+    await w.end();
+    if (!died) break;
+  }
+  log.push(`${batchNo} batches executed`);
+  return log.join("; ");
+}
+
+async function rehearse(c: CaseSpec): Promise<CaseResult> {
+  const dbName = `probato_${c.id.replace(/[^a-z0-9]/gi, "_").toLowerCase()}`;
+  const admin = new pg.Client({ connectionString: ADMIN_URL });
+  await admin.connect();
+  const postgres = (await admin.query("SHOW server_version")).rows[0].server_version as string;
+  await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+  await admin.query(`CREATE DATABASE ${dbName}`);
+  await admin.end();
+  const url = dbUrl(dbName);
+
+  const setup = new pg.Client({ connectionString: url });
+  await setup.connect();
+  await setup.query(readCaseFile(c, "schema.sql"));
+  await setup.query(readCaseFile(c, "seed.sql"));
+  await setup.end();
+
+  let phase = -1;
+  const apps = {
+    old: new AppTraffic("old", url, parseQueries(readCaseFile(c, "queries.old.sql")), () => phase),
+    new: new AppTraffic("new", url, parseQueries(readCaseFile(c, "queries.new.sql")), () => phase),
+  };
+  const started = { old: false, new: false };
+  const steps: StepResult[] = [];
+
+  for (const [index, step] of c.steps.entries()) {
+    phase = index;
+    const t0 = performance.now();
+    const res: StepResult = { index, step, ok: true, ms: 0 };
+    try {
+      if ("sleep" in step) {
+        await new Promise((r) => setTimeout(r, step.sleep));
+      } else if ("traffic" in step) {
+        if (step.action === "start") {
+          await apps[step.traffic].start();
+          started[step.traffic] = true;
+        } else {
+          await apps[step.traffic].stop();
+          started[step.traffic] = false;
+        }
+      } else if ("migrate" in step) {
+        await runFileInTransaction(url, readCaseFile(c, step.migrate));
+      } else if ("backfill" in step) {
+        res.detail = await runBackfill(c, url, step.backfill);
+      }
+    } catch (e) {
+      res.ok = false;
+      res.error = errText(e);
+    }
+    res.ms = Math.round(performance.now() - t0);
+    steps.push(res);
+  }
+  for (const v of ["old", "new"] as const) if (started[v]) await apps[v].stop();
+
+  const check = new pg.Client({ connectionString: url });
+  await check.connect();
+  const invariants: CaseResult["invariants"] = [];
+  for (const inv of c.invariants) {
+    const row = (await check.query(inv.sql)).rows[0];
+    invariants.push({ name: inv.name, ok: Boolean(row.ok), detail: String(row.detail ?? "") });
+  }
+  await check.end();
+
+  const traffic = {
+    old: Object.fromEntries(apps.old.stats),
+    new: Object.fromEntries(apps.new.stats),
+  };
+  const expectations = c.expectBroken.map((e) => {
+    let observed = false;
+    if ("migrationFailed" in e) {
+      observed = steps.some((s) => "migrate" in s.step && s.step.migrate === e.migrationFailed && !s.ok);
+    } else if ("invariantFailed" in e) {
+      observed = invariants.some((i) => i.name === e.invariantFailed && !i.ok);
+    } else {
+      const { version, afterStep } = e.queryErrors;
+      observed = [...apps[version].stats].some(([p, s]) => p >= afterStep && s.errors > 0);
+    }
+    return { expectation: e, observed };
+  });
+  return {
+    id: c.id,
+    title: c.title,
+    steps,
+    traffic,
+    invariants,
+    expectations,
+    broken: expectations.length > 0 && expectations.every((x) => x.observed),
+    postgres,
+  };
+}
+
+function describeStep(s: Step): string {
+  if ("sleep" in s) return `sleep ${s.sleep}ms`;
+  if ("traffic" in s) return `${s.action} ${s.traffic} app${s.note ? ` (${s.note})` : ""}`;
+  if ("migrate" in s) return `migrate ${s.migrate}`;
+  return `backfill ${s.backfill.sql}${s.backfill.crashAfterBatch ? ` (crash after batch ${s.backfill.crashAfterBatch})` : ""}`;
+}
+
+export function printResult(r: CaseResult): void {
+  console.log(`\n=== ${r.id}: ${r.title}`);
+  for (const s of r.steps) {
+    const line = `  [${s.index}] ${describeStep(s.step)} - ${s.ok ? "ok" : "FAILED"} (${s.ms}ms)`;
+    console.log(line + (s.error ? `\n        ${s.error}` : "") + (s.detail ? `\n        ${s.detail}` : ""));
+  }
+  for (const v of ["old", "new"] as const) {
+    for (const [p, s] of Object.entries(r.traffic[v])) {
+      if (!s.ok && !s.errors) continue;
+      console.log(`  traffic ${v} @step ${p}: ok=${s.ok} errors=${s.errors} maxLatency=${s.maxLatencyMs}ms`);
+      for (const [k, n] of Object.entries(s.errorSamples)) console.log(`        ${n}x ${k}`);
+    }
+  }
+  for (const i of r.invariants) console.log(`  invariant "${i.name}": ${i.ok ? "holds" : "VIOLATED"} - ${i.detail}`);
+  console.log(`  => ${r.broken ? "BROKEN (all expected failures observed)" : "NOT BROKEN as expected"}`);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const cases = loadCases(process.argv[2]);
+  const results: CaseResult[] = [];
+  for (const c of cases) {
+    const r = await rehearse(c);
+    printResult(r);
+    results.push(r);
+  }
+  mkdirSync(OUT_DIR, { recursive: true });
+  writeFileSync(join(OUT_DIR, "rehearsal.json"), JSON.stringify(results, null, 2));
+  console.log(`\n${results.filter((r) => r.broken).length}/${results.length} cases broke as expected`);
+  process.exitCode = results.every((r) => r.broken) ? 0 : 1;
+}

@@ -1,0 +1,22 @@
+{
+  "title": "Direct column rename while the old version is still running (control case)",
+  "scenario": null,
+  "origin": "self-authored; the classic pattern Squawk's renaming-column rule is written for",
+  "lintClean": false,
+  "story": "The migration renames users.name to full_name in one step. Old pods still query name until the rolling deploy finishes.",
+  "mechanism": "old version reads and writes a column that no longer exists",
+  "relevantRules": { "squawk": ["renaming-column"], "pgfence": ["rename-column"] },
+  "steps": [
+    { "traffic": "old", "action": "start" },
+    { "sleep": 300 },
+    { "migrate": "migrations/01_rename.up.sql" },
+    { "traffic": "new", "action": "start" },
+    { "sleep": 1000 },
+    { "traffic": "old", "action": "stop", "note": "rolling deploy finished" },
+    { "traffic": "new", "action": "stop" }
+  ],
+  "invariants": [],
+  "expectBroken": [
+    { "queryErrors": { "version": "old", "afterStep": 2 } }
+  ]
+}

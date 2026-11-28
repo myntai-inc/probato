@@ -5,24 +5,66 @@
   "lintClean": true,
   "story": "Release N adds users.email_normalized (nullable), deploys a version that writes it, and backfills existing rows. The migration job runs before the rolling deploy finishes, so old pods keep inserting rows for a while. Release N+1 enforces NOT NULL with the lint-recommended CHECK ... NOT VALID then VALIDATE pattern. Every statement is the 'safe' form, but rows written by the old version after the backfill finished make VALIDATE fail.",
   "mechanism": "old-version writes during the expand/contract overlap leave NULLs that the contract step rejects",
-  "relevantRules": { "squawk": [], "pgfence": [] },
+  "relevantRules": {
+    "squawk": [
+      "ban-new-write-restriction"
+    ],
+    "pgfence": []
+  },
   "steps": [
-    { "traffic": "old", "action": "start" },
-    { "sleep": 300 },
-    { "migrate": "migrations/01_expand.up.sql" },
-    { "traffic": "new", "action": "start" },
-    { "backfill": { "sql": "backfill.sql", "boundSql": "SELECT coalesce(max(id), 0) AS bound FROM users", "batchSize": 10000 } },
-    { "sleep": 1000 },
-    { "traffic": "old", "action": "stop", "note": "rolling deploy finished" },
-    { "migrate": "migrations/02_contract_check.up.sql" },
-    { "migrate": "migrations/03_contract_validate.up.sql" },
-    { "traffic": "new", "action": "stop" }
+    {
+      "traffic": "old",
+      "action": "start"
+    },
+    {
+      "sleep": 300
+    },
+    {
+      "migrate": "migrations/01_expand.up.sql"
+    },
+    {
+      "traffic": "new",
+      "action": "start"
+    },
+    {
+      "backfill": {
+        "sql": "backfill.sql",
+        "boundSql": "SELECT coalesce(max(id), 0) AS bound FROM users",
+        "batchSize": 10000
+      }
+    },
+    {
+      "sleep": 1000
+    },
+    {
+      "traffic": "old",
+      "action": "stop",
+      "note": "rolling deploy finished"
+    },
+    {
+      "migrate": "migrations/02_contract_check.up.sql"
+    },
+    {
+      "migrate": "migrations/03_contract_validate.up.sql"
+    },
+    {
+      "traffic": "new",
+      "action": "stop"
+    }
   ],
   "invariants": [
-    { "name": "no NULL email_normalized", "sql": "SELECT count(*) = 0 AS ok, count(*) || ' rows with NULL email_normalized' AS detail FROM users WHERE email_normalized IS NULL" }
+    {
+      "name": "no NULL email_normalized",
+      "sql": "SELECT count(*) = 0 AS ok, count(*) || ' rows with NULL email_normalized' AS detail FROM users WHERE email_normalized IS NULL"
+    }
   ],
   "expectBroken": [
-    { "migrationFailed": "migrations/03_contract_validate.up.sql" },
-    { "invariantFailed": "no NULL email_normalized" }
-  ]
+    {
+      "migrationFailed": "migrations/03_contract_validate.up.sql"
+    },
+    {
+      "invariantFailed": "no NULL email_normalized"
+    }
+  ],
+  "relevantRulesNote": "ban-new-write-restriction (opt-in in Squawk 2.74.0) was added after the first scoring run, once we found it: it warns that a new constraint can reject writes from existing clients, which is this case's hazard seen from the old version's side."
 }

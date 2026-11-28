@@ -6,7 +6,7 @@ Probato rehearses PostgreSQL schema migrations the way they actually run in prod
 
 ## Bench
 
-[`bench/`](bench/) holds five migration cases that break under these conditions, with a script that scores Squawk and pgfence on the same files. Three of them pass both linters and still break. Results: [bench/RESULTS.md](bench/RESULTS.md).
+[`bench/`](bench/) holds five migration cases that break under these conditions, with a script that scores Squawk and pgfence on the same files. Three of them pass both linters' default rules and still break. Results: [bench/RESULTS.md](bench/RESULTS.md).
 
 ```bash
 npm ci && npm run bench

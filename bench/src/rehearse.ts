@@ -34,6 +34,7 @@ export interface CaseResult {
   expectations: { expectation: unknown; observed: boolean }[];
   broken: boolean;
   postgres: string;
+  control?: { description: string; invariants: CaseResult["invariants"] };
 }
 
 function dbUrl(name: string): string {
@@ -117,8 +118,8 @@ async function runBackfill(
   return log.join("; ");
 }
 
-async function rehearse(c: CaseSpec): Promise<CaseResult> {
-  const dbName = `probato_${c.id.replace(/[^a-z0-9]/gi, "_").toLowerCase()}`;
+async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
+  const dbName = `probato_${c.id.replace(/[^a-z0-9]/gi, "_").toLowerCase()}${suffix}`;
   const admin = new pg.Client({ connectionString: ADMIN_URL });
   await admin.connect();
   const postgres = (await admin.query("SHOW server_version")).rows[0].server_version as string;
@@ -228,6 +229,7 @@ export function printResult(r: CaseResult): void {
     }
   }
   for (const i of r.invariants) console.log(`  invariant "${i.name}": ${i.ok ? "holds" : "VIOLATED"} - ${i.detail}`);
+  for (const i of r.control?.invariants ?? []) console.log(`  control (${r.control!.description}): "${i.name}": ${i.ok ? "holds" : "VIOLATED"} - ${i.detail}`);
   console.log(`  => ${r.broken ? "BROKEN (all expected failures observed)" : "NOT BROKEN as expected"}`);
 }
 
@@ -236,6 +238,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const results: CaseResult[] = [];
   for (const c of cases) {
     const r = await rehearse(c);
+    if (c.control?.dropCrash) {
+      const steps = c.steps.map((s) =>
+        "backfill" in s ? { backfill: { ...s.backfill, crashAfterBatch: undefined } } : s,
+      );
+      const ctl = await rehearse({ ...c, steps }, "_control");
+      r.control = { description: c.control.description, invariants: ctl.invariants };
+    }
     printResult(r);
     results.push(r);
   }

@@ -62,5 +62,9 @@
     {
       "invariantFailed": "no under-counted posts"
     }
-  ]
+  ],
+  "control": {
+    "description": "same run without the crash",
+    "dropCrash": true
+  }
 }

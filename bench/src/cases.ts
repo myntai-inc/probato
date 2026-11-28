@@ -37,6 +37,8 @@ export interface CaseSpec {
   steps: Step[];
   invariants: { name: string; sql: string }[];
   expectBroken: Expectation[];
+  relevantRulesNote?: string;
+  control?: { description: string; dropCrash: boolean };
 }
 
 export function loadCases(filter?: string): CaseSpec[] {

@@ -5,10 +5,12 @@ script that runs [Squawk](https://github.com/sbdchd/squawk) and
 [pgfence](https://pgfence.pages.dev/) (static `analyze` and Docker-based
 `trace`) on the same files. Results: [RESULTS.md](RESULTS.md).
 
-Three cases are **lint-clean**: every statement is the form linters recommend
-(nullable columns, `CHECK ... NOT VALID` then `VALIDATE`, plain DML), and the
-failure comes only from the sequence around the migration. Two are **control**
-cases that per-statement linters are designed to catch.
+Three cases are **lint-clean under the default rules** of both tools: every
+statement is the form linters recommend (nullable columns, `CHECK ... NOT VALID`
+then `VALIDATE`, plain DML), and the failure comes only from the sequence around
+the migration. Two are **control** cases that per-statement linters are designed
+to catch. Squawk is also scored with all of its opt-in rules; one opt-in rule
+(`ban-new-write-restriction`) names scenario 1's hazard.
 
 | Case | Kind | What happens |
 |:--|:--|:--|
@@ -74,7 +76,13 @@ in that case's `relevantRules` at warning level (Squawk) or MEDIUM risk and
 above (pgfence). `noted-low` means the rule appeared but was rated LOW/SAFE.
 `flagged-other` means the tool warned about something else. `silent` means
 nothing above LOW. The `relevantRules` lists were committed before the first
-scoring run; the raw findings are in RESULTS.md so anyone can re-map them.
+scoring run (the author had seen tool output while writing the cases); one was
+widened afterwards in the tool's favor, as noted in that `case.json`. The raw
+findings are in RESULTS.md so anyone can re-map them.
+
+`squawk-rules-2.74.0.txt` lists every rule name Squawk 2.74.0 accepts for
+`--include` (names taken from the binary and checked one by one against the
+CLI, which rejects unknown names).
 
 ## Limits
 

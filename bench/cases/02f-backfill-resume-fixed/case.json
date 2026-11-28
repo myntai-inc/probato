@@ -57,5 +57,6 @@
   ],
   "expectBroken": [],
   "variantOf": "02-backfill-resume",
-  "expectClean": true
+  "expectClean": true,
+  "variantChange": "The migration adds a trigger and records the bound; the backfill advances its checkpoint in the same statement; the new version no longer increments the counter itself."
 }

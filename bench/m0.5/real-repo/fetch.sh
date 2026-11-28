@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fetch Mattermost's migration 000227 (AGPL-3.0, not vendored here) at a pinned commit.
 set -eu
-REV=d4d4e42a7a
+REV=d4d4e42a7a0755a207e36d3c6916df9e962e0ed5
 DIR="$(cd "$(dirname "$0")" && pwd)/cases/mattermost-000227/migrations"
 mkdir -p "$DIR"
 for f in 000227_move_auto_add_to_membership_rule.up.sql 000227_move_auto_add_to_membership_rule.down.sql; do

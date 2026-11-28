@@ -68,5 +68,6 @@
   "expectBroken": [],
   "relevantRulesNote": "ban-new-write-restriction (opt-in in Squawk 2.74.0) was added after the first scoring run, once we found it: it warns that a new constraint can reject writes from existing clients, which is this case's hazard seen from the old version's side.",
   "variantOf": "01-expand-old-writer",
-  "expectClean": true
+  "expectClean": true,
+  "variantChange": "Only the order of steps: the backfill runs again after the old version stops, before the contract. Same SQL files."
 }

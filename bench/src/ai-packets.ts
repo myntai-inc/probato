@@ -16,9 +16,20 @@ const OUT = join(BENCH_DIR, "m0.5", "ai-review");
 const VARIANT = process.argv[2] === "sqlonly" ? "sqlonly" : "plan";
 const PACKETS = join(OUT, VARIANT === "plan" ? "packets" : "packets-sqlonly");
 
-/** Drop SQL line comments, so a fixed variant's comments cannot state the answer. */
-const stripComments = (sql: string) =>
-  sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").replace(/^\n+/, "");
+/**
+ * Drop SQL line comments, so a fixed variant's comments cannot state the answer.
+ * Lines inside dollar-quoted bodies ($$ ... $$) are kept as they are.
+ */
+function stripComments(sql: string): string {
+  let inDollar = false;
+  const out: string[] = [];
+  for (const line of sql.split("\n")) {
+    if (!inDollar && line.trim().startsWith("--")) continue;
+    out.push(line);
+    if (((line.match(/\$\$/g) ?? []).length) % 2 === 1) inDollar = !inDollar;
+  }
+  return out.join("\n").replace(/^\n+/, "");
+}
 
 function planLine(s: Step, c: CaseSpec): string | null {
   if ("sleep" in s || "check" in s) return null;
@@ -70,17 +81,26 @@ function packet(c: CaseSpec, dir: string): void {
   );
 }
 
-// Fixed order so the key is reproducible; letters do not follow case order.
-const LETTERS = ["K", "D", "R", "A", "T", "M", "F", "W"];
+// Pinned letters, so regenerating never reassigns a packet the stored outputs refer to.
+const KEY: Record<string, string> = {
+  A: "01-expand-old-writer",
+  F: "01f-expand-old-writer-fixed",
+  K: "02-backfill-resume",
+  M: "02f-backfill-resume-fixed",
+  R: "03-rollback-new-values",
+  W: "03f-rollback-new-values-fixed",
+  D: "04-direct-rename",
+  T: "05-blocking-index",
+};
+if (process.env.PROBATO_CASES_DIR) throw new Error("packets are built from the main bench cases only; unset PROBATO_CASES_DIR");
 const cases = loadCases();
-if (cases.length > LETTERS.length) throw new Error("add more letters");
-const order = [3, 6, 0, 5, 2, 7, 1, 4]; // case index -> letter index
+const missing = Object.values(KEY).filter((id) => !cases.some((c) => c.id === id));
+if (missing.length) throw new Error(`cases named in KEY are missing: ${missing.join(", ")}`);
 rmSync(PACKETS, { recursive: true, force: true });
 const key: Record<string, string> = {};
-cases.forEach((c, i) => {
-  const letter = LETTERS[order[i]!]!;
-  key[letter] = c.id;
-  packet(c, join(PACKETS, letter));
-});
+for (const [letter, id] of Object.entries(KEY)) {
+  key[letter] = id;
+  packet(cases.find((c) => c.id === id)!, join(PACKETS, letter));
+}
 if (VARIANT === "plan") writeFileSync(join(OUT, "key.json"), JSON.stringify(key, null, 2) + "\n");
 console.log(key);

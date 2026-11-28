@@ -4,7 +4,7 @@ This is a check of what it takes to rehearse someone else's real migration with 
 
 ## The migration
 
-Mattermost `server/channels/db/migrations/postgres/000227_move_auto_add_to_membership_rule.{up,down}.sql`, commit `d4d4e42a7a` ([mattermost/mattermost#37756](https://github.com/mattermost/mattermost/pull/37756)).
+Mattermost `server/channels/db/migrations/postgres/000227_move_auto_add_to_membership_rule.{up,down}.sql`, commit `d4d4e42a7a0755a207e36d3c6916df9e962e0ed5` ([mattermost/mattermost#37756](https://github.com/mattermost/mattermost/pull/37756)).
 
 - The up moves the "auto-add members" setting off `AccessControlPolicies.Active` and onto `metadata.auto_add` of the policy's membership rule. It leaves `Active` untouched on purpose, so that a binary rollback keeps the old behaviour.
 - The down strips the metadata and the carrier rules.

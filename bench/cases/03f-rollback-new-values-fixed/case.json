@@ -48,5 +48,6 @@
   ],
   "expectBroken": [],
   "variantOf": "03-rollback-new-values",
-  "expectClean": true
+  "expectClean": true,
+  "variantChange": "The rollback takes the app out but does not run the down; the old version gains a query that reads status; a different invariant."
 }

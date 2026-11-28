@@ -1,7 +1,7 @@
 {
   "title": "Mattermost 000227: move auto-add from Active onto the membership rule, with a mixed-version window and a rollback",
   "scenario": null,
-  "origin": "mattermost/mattermost server/channels/db/migrations/postgres/000227 at d4d4e42a7a (PR #37756), fetched by fetch.sh; schema from 000134; data, queries and plan written for this bench",
+  "origin": "mattermost/mattermost server/channels/db/migrations/postgres/000227 at d4d4e42a7a0755a207e36d3c6916df9e962e0ed5 (PR #37756), fetched by fetch.sh; schema from 000134; data, queries and plan written for this bench",
   "lintClean": false,
   "story": "The up stamps metadata.auto_add from Active and leaves Active alone, so the previous release keeps its behaviour after a binary rollback. We rehearse what the PR does not describe: old and new servers running together for a while (old admins toggle Active, new admins switch auto_add off), then a rollback that runs the down.",
   "mechanism": "during a mixed-version window the two releases read and write different fields for the same setting",

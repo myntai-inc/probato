@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 
 export const BENCH_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const CASES_DIR = process.env.PROBATO_CASES_DIR ?? join(BENCH_DIR, "cases");
-export const OUT_DIR = join(BENCH_DIR, "out");
+// Another cases folder gets its own output folder, so the main bench's results are never overwritten.
+export const OUT_DIR = process.env.PROBATO_CASES_DIR
+  ? join(BENCH_DIR, "out", "extra", process.env.PROBATO_CASES_DIR.replace(/[^A-Za-z0-9]+/g, "_").slice(-60))
+  : join(BENCH_DIR, "out");
 
 export type Step =
   | { traffic: "old" | "new"; action: "start" | "stop"; note?: string }
@@ -43,6 +46,8 @@ export interface CaseSpec {
   /** A fixed variant: the rehearsal should pass (no failed step, no app error, invariants hold). */
   expectClean?: boolean;
   variantOf?: string;
+  /** For a fixed variant: what differs from the paired case. */
+  variantChange?: string;
   control?: { description: string; dropCrash: boolean };
 }
 

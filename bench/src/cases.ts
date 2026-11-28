@@ -22,7 +22,7 @@ export type Step =
 export type Expectation =
   | { migrationFailed: string }
   | { invariantFailed: string }
-  | { queryErrors: { version: "old" | "new"; afterStep: number } };
+  | { queryErrors: { version: "old" | "new"; afterStep: number; codes?: string[] } };
 
 export interface CaseSpec {
   id: string;

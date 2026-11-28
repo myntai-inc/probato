@@ -35,7 +35,26 @@ export interface CaseResult {
   expectations: { expectation: unknown; observed: boolean }[];
   broken: boolean;
   postgres: string;
+  finishedAt: string;
+  error?: string;
   control?: { description: string; invariants: CaseResult["invariants"] };
+}
+
+/** A connected client whose 'error' events (backend terminated) do not crash the process. */
+export async function connect(connectionString: string, application_name?: string): Promise<pg.Client> {
+  const c = new pg.Client({ connectionString, application_name });
+  c.on("error", (e) => console.error(`  [${application_name ?? "client"}] connection error: ${e.message}`));
+  await c.connect();
+  return c;
+}
+
+async function withClient<T>(url: string, name: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+  const c = await connect(url, name);
+  try {
+    return await fn(c);
+  } finally {
+    await c.end().catch(() => {});
+  }
 }
 
 function dbUrl(name: string): string {
@@ -50,18 +69,16 @@ function errText(e: unknown): string {
 }
 
 async function runFileInTransaction(url: string, sql: string): Promise<void> {
-  const c = new pg.Client({ connectionString: url, application_name: "migrate" });
-  await c.connect();
-  try {
-    await c.query("BEGIN");
-    await c.query(sql);
-    await c.query("COMMIT");
-  } catch (e) {
-    await c.query("ROLLBACK").catch(() => {});
-    throw e;
-  } finally {
-    await c.end();
-  }
+  await withClient(url, "migrate", async (c) => {
+    try {
+      await c.query("BEGIN");
+      await c.query(sql);
+      await c.query("COMMIT");
+    } catch (e) {
+      await c.query("ROLLBACK").catch(() => {});
+      throw e;
+    }
+  });
 }
 
 /**
@@ -76,46 +93,48 @@ async function runBackfill(
   b: Extract<Step, { backfill: unknown }>["backfill"],
 ): Promise<string> {
   const batchSql = readCaseFile(c, b.sql);
+  if (b.crashAfterBatch !== undefined && !(Number.isInteger(b.crashAfterBatch) && b.crashAfterBatch >= 1)) {
+    throw new Error(`crashAfterBatch must be an integer >= 1, got ${b.crashAfterBatch}`);
+  }
   const log: string[] = [];
-  const setup = new pg.Client({ connectionString: url, application_name: "backfill" });
-  await setup.connect();
-  await setup.query(
-    "CREATE TABLE IF NOT EXISTS probato_job_state (job text PRIMARY KEY, last_id bigint NOT NULL, bound bigint NOT NULL)",
-  );
-  const bound = Number((await setup.query(b.boundSql)).rows[0].bound);
-  await setup.query(
-    "INSERT INTO probato_job_state (job, last_id, bound) VALUES ('backfill', 0, $1) ON CONFLICT (job) DO UPDATE SET last_id = 0, bound = $1",
-    [bound],
-  );
-  await setup.end();
+  const bound = await withClient(url, "backfill", async (setup) => {
+    await setup.query(
+      "CREATE TABLE IF NOT EXISTS probato_job_state (job text PRIMARY KEY, last_id bigint NOT NULL, bound bigint NOT NULL)",
+    );
+    const bound = Number((await setup.query(b.boundSql)).rows[0].bound);
+    await setup.query(
+      "INSERT INTO probato_job_state (job, last_id, bound) VALUES ('backfill', 0, $1) ON CONFLICT (job) DO UPDATE SET last_id = 0, bound = $1",
+      [bound],
+    );
+    return bound;
+  });
   log.push(`bound=${bound}`);
 
   let batchNo = 0;
   let crashed = false;
   for (;;) {
-    const w = new pg.Client({ connectionString: url, application_name: "backfill" });
-    await w.connect();
-    const st = (await w.query("SELECT last_id, bound FROM probato_job_state WHERE job = 'backfill'")).rows[0];
-    let last = Number(st.last_id);
-    if (crashed) log.push(`resumed from checkpoint last_id=${last}`);
-    let died = false;
-    while (last < bound) {
-      const to = Math.min(last + b.batchSize, bound);
-      const r = await w.query(batchSql, [last, to]);
-      batchNo++;
-      if (!crashed && b.crashAfterBatch === batchNo) {
-        crashed = true;
-        died = true;
-        log.push(`batch ${batchNo} (${last},${to}] committed (${r.rowCount} rows); worker killed before checkpoint`);
-        break;
+    // One worker process: runs batches until done, or dies after the configured batch.
+    const died = await withClient(url, "backfill", async (w) => {
+      const st = (await w.query("SELECT last_id FROM probato_job_state WHERE job = 'backfill'")).rows[0];
+      let last = Number(st.last_id);
+      if (crashed) log.push(`resumed from checkpoint last_id=${last}`);
+      while (last < bound) {
+        const to = Math.min(last + b.batchSize, bound);
+        const r = await w.query(batchSql, [last, to]);
+        batchNo++;
+        if (!crashed && b.crashAfterBatch === batchNo) {
+          crashed = true;
+          log.push(`batch ${batchNo} (${last},${to}] committed (${r.rowCount} rows); worker killed before checkpoint`);
+          return true;
+        }
+        await w.query("UPDATE probato_job_state SET last_id = $1 WHERE job = 'backfill'", [to]);
+        last = to;
       }
-      await w.query("UPDATE probato_job_state SET last_id = $1 WHERE job = 'backfill'", [to]);
-      last = to;
-    }
-    await w.end();
+      return false;
+    });
     if (!died) break;
   }
-  if (b.crashAfterBatch && !crashed) {
+  if (b.crashAfterBatch !== undefined && !crashed) {
     throw new Error(`crashAfterBatch=${b.crashAfterBatch} never fired: only ${batchNo} batches ran`);
   }
   log.push(`${batchNo} batches executed`);
@@ -124,19 +143,18 @@ async function runBackfill(
 
 async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
   const dbName = `probato_${c.id.replace(/[^a-z0-9]/gi, "_").toLowerCase()}${suffix}`;
-  const admin = new pg.Client({ connectionString: ADMIN_URL });
-  await admin.connect();
-  const postgres = (await admin.query("SHOW server_version")).rows[0].server_version as string;
-  await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-  await admin.query(`CREATE DATABASE ${dbName}`);
-  await admin.end();
+  const postgres = await withClient(ADMIN_URL, "admin", async (admin) => {
+    const v = (await admin.query("SHOW server_version")).rows[0].server_version as string;
+    await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await admin.query(`CREATE DATABASE ${dbName}`);
+    return v;
+  });
   const url = dbUrl(dbName);
 
-  const setup = new pg.Client({ connectionString: url });
-  await setup.connect();
-  await setup.query(readCaseFile(c, "schema.sql"));
-  await setup.query(readCaseFile(c, "seed.sql"));
-  await setup.end();
+  await withClient(url, "setup", async (setup) => {
+    await setup.query(readCaseFile(c, "schema.sql"));
+    await setup.query(readCaseFile(c, "seed.sql"));
+  });
 
   let phase = -1;
   const apps = {
@@ -175,14 +193,18 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
   }
   for (const v of ["old", "new"] as const) if (started[v]) await apps[v].stop();
 
-  const check = new pg.Client({ connectionString: url });
-  await check.connect();
-  const invariants: CaseResult["invariants"] = [];
-  for (const inv of c.invariants) {
-    const row = (await check.query(inv.sql)).rows[0];
-    invariants.push({ name: inv.name, ok: Boolean(row.ok), detail: String(row.detail ?? "") });
-  }
-  await check.end();
+  const invariants: CaseResult["invariants"] = await withClient(url, "check", async (check) => {
+    const out: CaseResult["invariants"] = [];
+    for (const inv of c.invariants) {
+      try {
+        const row = (await check.query(inv.sql)).rows[0];
+        out.push({ name: inv.name, ok: Boolean(row.ok), detail: String(row.detail ?? "") });
+      } catch (e) {
+        out.push({ name: inv.name, ok: false, detail: `invariant query failed: ${errText(e)}` });
+      }
+    }
+    return out;
+  });
 
   const traffic = {
     old: Object.fromEntries(apps.old.stats),
@@ -195,8 +217,13 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
     } else if ("invariantFailed" in e) {
       observed = invariants.some((i) => i.name === e.invariantFailed && !i.ok);
     } else {
-      const { version, afterStep } = e.queryErrors;
-      observed = [...apps[version].stats].some(([p, s]) => p >= afterStep && s.errors > 0);
+      // Errors must appear only after the step: a noisy baseline means the queries themselves are broken.
+      const { version, afterStep, codes } = e.queryErrors;
+      const stats = [...apps[version].stats];
+      const baselineClean = stats.every(([p, s]) => p >= afterStep || s.errors === 0);
+      const matching = (s: PhaseStats) =>
+        codes ? Object.keys(s.errorSamples).some((k) => codes.some((code) => k.includes(`: ${code} `))) : s.errors > 0;
+      observed = baselineClean && stats.some(([p, s]) => p >= afterStep && matching(s));
     }
     return { expectation: e, observed };
   });
@@ -209,6 +236,7 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
     expectations,
     broken: expectations.length > 0 && expectations.every((x) => x.observed),
     postgres,
+    finishedAt: new Date().toISOString(),
   };
 }
 
@@ -241,13 +269,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const cases = loadCases(process.argv[2]);
   const results: CaseResult[] = [];
   for (const c of cases) {
-    const r = await rehearse(c);
-    if (c.control?.dropCrash) {
-      const steps = c.steps.map((s) =>
-        "backfill" in s ? { backfill: { ...s.backfill, crashAfterBatch: undefined } } : s,
-      );
-      const ctl = await rehearse({ ...c, steps }, "_control");
-      r.control = { description: c.control.description, invariants: ctl.invariants };
+    let r: CaseResult;
+    try {
+      r = await rehearse(c);
+      if (c.control?.dropCrash) {
+        const steps = c.steps.map((s) =>
+          "backfill" in s ? { backfill: { ...s.backfill, crashAfterBatch: undefined } } : s,
+        );
+        const ctl = await rehearse({ ...c, steps }, "_control");
+        r.control = { description: c.control.description, invariants: ctl.invariants };
+      }
+    } catch (e) {
+      r = {
+        id: c.id, title: c.title, steps: [], traffic: { old: {}, new: {} }, invariants: [], expectations: [],
+        broken: false, postgres: "?", finishedAt: new Date().toISOString(), error: errText(e),
+      };
+      console.error(`\n=== ${c.id}: rehearsal crashed: ${r.error}`);
     }
     printResult(r);
     results.push(r);

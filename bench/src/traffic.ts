@@ -50,6 +50,7 @@ export class AppTraffic {
   }
 
   async start(): Promise<void> {
+    if (this.running) throw new Error(`app-${this.version} is already running`);
     // Connect every worker first, so a failed connect cannot leave loops running.
     const clients: pg.Client[] = [];
     try {
@@ -57,6 +58,9 @@ export class AppTraffic {
         const client = new pg.Client({
           connectionString: this.connectionString,
           application_name: `app-${this.version}`,
+        });
+        client.on("error", (e) => {
+          this.bucket(this.phase()).errorSamples[`connection: ${e.message}`] = 1;
         });
         clients.push(client);
         await client.connect();

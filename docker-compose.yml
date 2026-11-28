@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_PASSWORD: probato
     ports:
-      - "55432:5432"
+      - "127.0.0.1:55432:5432"
     command: ["postgres", "-c", "max_connections=200"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
@@ -15,8 +15,8 @@ services:
   # One-shot: `docker compose run --rm bench` rehearses every case inside Docker.
   bench:
     build: .
-    # Write bench/out as the host user, so a later host run can overwrite it.
-    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    # On Linux, pass HOST_UID/HOST_GID so bench/out stays writable by the host user.
+    user: "${HOST_UID:-0}:${HOST_GID:-0}"
     environment:
       DATABASE_URL: postgres://postgres:probato@db:5432/postgres
     depends_on:

@@ -160,6 +160,14 @@ const cell = (s: ToolScore) => {
   return parts.join("<br>");
 };
 
+function version(tool: string): string {
+  try {
+    return run(tool, ["--version"]).trim();
+  } catch {
+    return `${tool} (version unknown: --version failed)`;
+  }
+}
+
 const rehearsalPath = join(OUT_DIR, "rehearsal.json");
 if (!existsSync(rehearsalPath)) throw new Error("run `node bench/src/rehearse.ts` first");
 const rehearsal: CaseResult[] = JSON.parse(readFileSync(rehearsalPath, "utf8"));
@@ -169,8 +177,8 @@ if (missing.length) {
 }
 const rehearsedAt = rehearsal.map((r) => r.finishedAt).filter(Boolean).sort().at(-1) ?? "unknown";
 const versions = {
-  squawk: run("squawk", ["--version"]).trim(),
-  pgfence: run("pgfence", ["--version"]).trim(),
+  squawk: version("squawk"),
+  pgfence: version("pgfence"),
   postgres: rehearsal[0]?.postgres ?? "?",
   node: process.version,
 };
@@ -228,7 +236,7 @@ md.push("- Squawk and pgfence check each statement for lock and compatibility ha
 md.push("- All five cases are self-authored for this bench (no private incident data). The `relevantRules` lists were committed before the first scoring run, but the author saw tool output while writing the cases. One list was changed after that run, in the tools' favor: Squawk's opt-in `ban-new-write-restriction` was added to scenario 1 once we found it. The raw findings below let you apply your own mapping.");
 md.push("- The scenarios were shaped to pass the default rules, and that shaping is itself a result. Scenario 1 stops at a validated `CHECK (col IS NOT NULL)` instead of going on to `SET NOT NULL` and dropping the CHECK, because those two statements draw Squawk's `adding-not-nullable-field` and `ban-drop-constraint`. Scenario 3 first widened a `CHECK (status IN ...)`; that needs `DROP CONSTRAINT`, which draws `ban-drop-constraint`, so it now adds a row to a lookup table instead. Neither warning describes the overlap or rollback failure, but a reviewer reading them might look closer.");
 md.push("- Scenario 1 is the expand / batched backfill / `CHECK ... NOT VALID` / `VALIDATE` recipe that pgfence's own RULES.md recommends for adding a NOT NULL column. It breaks because old-version inserts arrive after the backfill.");
-md.push("- Scenario 2 breaks even without the crash, because old-version inserts are never counted (under-counts) and comments the new version wrote before the job captured its bound are counted twice. The control run without the crash shows how much the resume adds: compare the over-counted posts with and without it. The control is diagnostic only (it is not checked against `expectBroken`), and its small over-count depends on scheduling.");
+md.push("- Scenario 2 breaks even without the crash, because old-version inserts are never counted (under-counts). Comments the new version wrote before the job captured its bound can also be counted twice, depending on scheduling. The control run without the crash shows how much the resume adds: compare the over-counted posts with and without it. The control is diagnostic only (it is not checked against `expectBroken`), and its small over-count depends on scheduling.");
 md.push("- The rehearsal driver here is a bench harness, not the Probato CLI. It uses synthetic data (100k to 2M rows) and three workers per app version. Counts vary run to run; whether each case breaks did not vary across five runs on one machine (macOS, Docker Desktop).");
 md.push("- pgfence trace runs here on schema-only containers (no rows, no concurrent traffic). Scenario 3 breaks by the down migration failing, not by silently losing data; making that down pass would require rewriting the new version's values.");
 md.push("- Not covered in M0: general-purpose AI code review, Eugene, Atlas, and any public incident reports. See bench/README.md.");

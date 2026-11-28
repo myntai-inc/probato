@@ -31,7 +31,7 @@ export interface CaseResult {
   title: string;
   steps: StepResult[];
   traffic: Record<"old" | "new", Record<number, PhaseStats>>;
-  invariants: { name: string; ok: boolean; detail: string }[];
+  invariants: { name: string; ok: boolean; detail: string; error?: boolean }[];
   expectations: { expectation: unknown; observed: boolean }[];
   broken: boolean;
   postgres: string;
@@ -200,7 +200,7 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
         const row = (await check.query(inv.sql)).rows[0];
         out.push({ name: inv.name, ok: Boolean(row.ok), detail: String(row.detail ?? "") });
       } catch (e) {
-        out.push({ name: inv.name, ok: false, detail: `invariant query failed: ${errText(e)}` });
+        out.push({ name: inv.name, ok: false, error: true, detail: `invariant query failed: ${errText(e)}` });
       }
     }
     return out;
@@ -215,7 +215,8 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
     if ("migrationFailed" in e) {
       observed = steps.some((s) => "migrate" in s.step && s.step.migrate === e.migrationFailed && !s.ok);
     } else if ("invariantFailed" in e) {
-      observed = invariants.some((i) => i.name === e.invariantFailed && !i.ok);
+      // A query that could not run says nothing about the data, so it never counts as the expected failure.
+      observed = invariants.some((i) => i.name === e.invariantFailed && !i.ok && !i.error);
     } else {
       // Errors must appear only after the step: a noisy baseline means the queries themselves are broken.
       const { version, afterStep, codes } = e.queryErrors;
@@ -234,7 +235,7 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
     traffic,
     invariants,
     expectations,
-    broken: expectations.length > 0 && expectations.every((x) => x.observed),
+    broken: expectations.length > 0 && expectations.every((x) => x.observed) && !invariants.some((i) => i.error),
     postgres,
     finishedAt: new Date().toISOString(),
   };

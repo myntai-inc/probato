@@ -30,6 +30,10 @@ Only the rehearsal (no Node needed):
 HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm --build bench
 ```
 
+The IDs keep `bench/out` writable by you on rootful Linux; without them the
+container writes as root. With rootless Docker your user is UID 0 inside the
+container, so use `HOST_UID=0 HOST_GID=0` there. Docker Desktop needs neither.
+
 Rehearsal plus scoring (writes `bench/RESULTS.md`, raw output in `bench/out/`):
 
 ```bash

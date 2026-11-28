@@ -50,18 +50,26 @@ export class AppTraffic {
   }
 
   async start(): Promise<void> {
-    this.running = true;
-    for (let i = 0; i < this.opts.workers; i++) {
-      const client = new pg.Client({
-        connectionString: this.connectionString,
-        application_name: `app-${this.version}`,
-      });
-      await client.connect();
-      await client.query(
-        `SET statement_timeout = ${this.opts.statementTimeoutMs}; SET lock_timeout = ${this.opts.lockTimeoutMs}`,
-      );
-      this.loops.push(this.loop(client));
+    // Connect every worker first, so a failed connect cannot leave loops running.
+    const clients: pg.Client[] = [];
+    try {
+      for (let i = 0; i < this.opts.workers; i++) {
+        const client = new pg.Client({
+          connectionString: this.connectionString,
+          application_name: `app-${this.version}`,
+        });
+        clients.push(client);
+        await client.connect();
+        await client.query(
+          `SET statement_timeout = ${this.opts.statementTimeoutMs}; SET lock_timeout = ${this.opts.lockTimeoutMs}`,
+        );
+      }
+    } catch (e) {
+      await Promise.all(clients.map((c) => c.end().catch(() => {})));
+      throw e;
     }
+    this.running = true;
+    this.loops = clients.map((c) => this.loop(c));
   }
 
   async stop(): Promise<void> {

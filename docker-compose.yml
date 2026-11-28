@@ -15,6 +15,8 @@ services:
   # One-shot: `docker compose run --rm bench` rehearses every case inside Docker.
   bench:
     build: .
+    # Write bench/out as the host user, so a later host run can overwrite it.
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     environment:
       DATABASE_URL: postgres://postgres:probato@db:5432/postgres
     depends_on:

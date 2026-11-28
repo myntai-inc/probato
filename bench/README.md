@@ -27,7 +27,7 @@ Requirements: Docker, and Node 24+ for the scoring step.
 Only the rehearsal (no Node needed):
 
 ```bash
-docker compose run --rm --build bench
+HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm --build bench
 ```
 
 Rehearsal plus scoring (writes `bench/RESULTS.md`, raw output in `bench/out/`):
@@ -89,4 +89,8 @@ CLI, which rejects unknown names).
 - Self-authored cases, five of them. No incident data from private sources.
 - Synthetic data and three workers per app version. This shows that the
   failure exists, not how often it happens in production.
+- Case 05 breaks only if the 2M-row index build takes longer than the app's
+  500ms `statement_timeout` (about 1.4s on the machine that produced
+  RESULTS.md). On a much faster host it may not break; the step time is in the
+  rehearsal log.
 - Generic AI review is not compared in M0.

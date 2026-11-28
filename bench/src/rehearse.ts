@@ -9,6 +9,7 @@
 import pg from "pg";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { loadCases, readCaseFile, OUT_DIR, type CaseSpec, type Step } from "./cases.ts";
 import { parseQueries } from "./queries.ts";
 import { AppTraffic, type PhaseStats } from "./traffic.ts";
@@ -113,6 +114,9 @@ async function runBackfill(
     }
     await w.end();
     if (!died) break;
+  }
+  if (b.crashAfterBatch && !crashed) {
+    throw new Error(`crashAfterBatch=${b.crashAfterBatch} never fired: only ${batchNo} batches ran`);
   }
   log.push(`${batchNo} batches executed`);
   return log.join("; ");
@@ -233,7 +237,7 @@ export function printResult(r: CaseResult): void {
   console.log(`  => ${r.broken ? "BROKEN (all expected failures observed)" : "NOT BROKEN as expected"}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const cases = loadCases(process.argv[2]);
   const results: CaseResult[] = [];
   for (const c of cases) {

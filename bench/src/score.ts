@@ -40,10 +40,12 @@ function run(cmd: string, args: string[]): string {
   }
 }
 
-const FLAG_RISKS = new Set(["MEDIUM", "HIGH", "CRITICAL"]);
+// Squawk levels are lower-cased; pgfence risks and policy severities keep their case.
+const FLAG_LEVELS = new Set(["warning", "error", "MEDIUM", "HIGH", "CRITICAL", "policy-warning", "policy-error"]);
+const isFlagged = (f: Finding) => FLAG_LEVELS.has(f.level);
 
 function verdict(findings: Finding[], relevant: string[], errors: string[]): Verdict {
-  const flagged = findings.filter((f) => f.level !== "LOW" && f.level !== "SAFE");
+  const flagged = findings.filter(isFlagged);
   if (flagged.some((f) => relevant.includes(f.rule))) return "caught";
   if (findings.some((f) => relevant.includes(f.rule))) return "noted-low";
   if (errors.length) return "tool-error";
@@ -59,13 +61,16 @@ function squawk(c: CaseSpec, allRules = false): ToolScore {
   const include = allRules ? [`--include=${SQUAWK_ALL_RULES.join(",")}`] : [];
   // The rehearsal applies each file in its own transaction, so Squawk is told the same.
   const out = run("squawk", ["--reporter", "json", "--pg-version", `${PG_VERSION}.0`, "--assume-in-transaction", ...include, ...files]);
-  const findings: Finding[] = (JSON.parse(out || "[]") as any[]).map((v) => ({
+  const raw = JSON.parse(out || "[]") as any[];
+  const isParseError = (v: any) => String(v.rule_name).includes("syntax-error") || !v.rule_name;
+  const errors = raw.filter(isParseError).map((v) => `${String(v.file).split("/").pop()}: ${v.message}`);
+  const findings: Finding[] = raw.filter((v) => !isParseError(v)).map((v) => ({
     file: String(v.file).split("/").pop()!,
     rule: v.rule_name,
     level: String(v.level).toLowerCase(),
     message: v.message,
   }));
-  return { verdict: verdict(findings, c.relevantRules.squawk, []), findings, errors: [] };
+  return { verdict: verdict(findings, c.relevantRules.squawk, errors), findings, errors };
 }
 
 function pgfenceFindings(json: any): { findings: Finding[]; errors: string[] } {
@@ -138,8 +143,8 @@ function rehearsalSummary(r: CaseResult | undefined): string {
 }
 
 const cell = (s: ToolScore) => {
-  const rules = [...new Set(s.findings.filter((f) => f.level !== "LOW" && f.level !== "SAFE").map((f) => f.rule))];
-  const low = [...new Set(s.findings.filter((f) => f.level === "LOW" || f.level === "SAFE").map((f) => f.rule))];
+  const rules = [...new Set(s.findings.filter(isFlagged).map((f) => f.rule))];
+  const low = [...new Set(s.findings.filter((f) => !isFlagged(f)).map((f) => f.rule))];
   const parts = [`**${s.verdict}**`];
   if (rules.length) parts.push(rules.map((r) => `\`${r}\``).join(", "));
   if (low.length) parts.push(`LOW: ${low.map((r) => `\`${r}\``).join(", ")}`);

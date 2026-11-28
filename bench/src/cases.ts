@@ -9,25 +9,9 @@ export const OUT_DIR = process.env.PROBATO_CASES_DIR
   ? join(BENCH_DIR, "out", "extra", process.env.PROBATO_CASES_DIR.replace(/[^A-Za-z0-9]+/g, "_").slice(-60))
   : join(BENCH_DIR, "out");
 
-export type Step =
-  | { traffic: "old" | "new"; action: "start" | "stop"; note?: string }
-  | { sleep: number }
-  /** Evaluate the named invariant at this point instead of at the end. */
-  | { check: string }
-  | { migrate: string }
-  | {
-      backfill: {
-        sql: string;
-        boundSql: string;
-        batchSize: number;
-        crashAfterBatch?: number;
-      };
-    };
-
-export type Expectation =
-  | { migrationFailed: string }
-  | { invariantFailed: string }
-  | { queryErrors: { version: "old" | "new"; afterStep: number; codes?: string[] } };
+export type { Step } from "../../src/plan.ts";
+import type { FailureExpectation, Step } from "../../src/plan.ts";
+export type Expectation = FailureExpectation;
 
 export interface CaseSpec {
   id: string;

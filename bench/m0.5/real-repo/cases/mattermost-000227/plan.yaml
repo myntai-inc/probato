@@ -1,0 +1,71 @@
+# Mattermost migration 000227, rehearsed with a mixed-version window and a rollback.
+# The migration files and schema.sql are AGPL-3.0 and not in this repository:
+# run bench/m0.5/real-repo/fetch.sh first. See ../../README.md.
+#
+# Origin: mattermost/mattermost server/channels/db/migrations/postgres/000227 at d4d4e42a7a0755a207e36d3c6916df9e962e0ed5 (PR #37756), fetched by fetch.sh; schema from 000134; data, queries and plan written for this bench
+name: mattermost-000227
+title: "Mattermost 000227: move auto-add from Active onto the membership rule, with a mixed-version window and a rollback"
+
+schema: schema.sql
+seed: seed.sql
+queries:
+  old: queries.old.sql
+  new: queries.new.sql
+
+steps:
+  - traffic: old
+    action: start
+  - sleep: 300
+  - name: up
+    migrate: migrations/000227_move_auto_add_to_membership_rule.up.sql
+  # Informational: old admins keep toggling Active while the up runs, so a few
+  # Active policies can miss auto_add here. That race is not a claim of the PR.
+  - check: every Active policy has auto_add right after the up
+  - traffic: new
+    action: start
+  - sleep: 1000
+  - traffic: old
+    action: stop
+    note: rolling deploy finished
+  - check: old and new agree on auto-add at the end of the overlap
+  - sleep: 500
+  - traffic: new
+    action: stop
+    note: "rollback: new version taken out"
+  - name: down
+    migrate: migrations/000227_move_auto_add_to_membership_rule.down.sql
+  - traffic: old
+    action: start
+  - sleep: 300
+  - traffic: old
+    action: stop
+
+invariants:
+  - name: every Active policy has auto_add right after the up
+    sql: >-
+      SELECT count(*) = 0 AS ok, count(*) || ' Active policies without auto_add' AS detail FROM AccessControlPolicies WHERE Active AND NOT coalesce(Data -> 'rules' @> '[{"metadata": {"auto_add": "always"}}]', false)
+  - name: old and new agree on auto-add at the end of the overlap
+    sql: >-
+      SELECT count(*) = 0 AS ok, count(*) || ' policies where Active and auto_add disagree' AS detail FROM AccessControlPolicies WHERE Active <> coalesce(Data -> 'rules' @> '[{"metadata": {"auto_add": "always"}}]', false)
+  - name: down removes every auto_add and carrier rule
+    sql: >-
+      SELECT count(*) = 0 AS ok, count(*) || ' policies still holding auto_add or a carrier rule' AS detail FROM AccessControlPolicies p WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.Data -> 'rules') = 'array' THEN p.Data -> 'rules' ELSE '[]'::jsonb END) r WHERE r -> 'metadata' -> 'auto_add' IS NOT NULL OR (coalesce(r ->> 'expression', '') = '' AND coalesce(r ->> 'name', '') = ''))
+
+claims:
+  - id: mixed-versions-disagree
+    kind: hazard
+    source: Probato M0.5 rehearsal author (assumes a mixed-version window; the PR does not say whether one exists)
+    statement: While old and new servers run together, each release ignores the other's changes to the auto-add setting.
+    expect:
+      - invariantFailed: old and new agree on auto-add at the end of the overlap
+  - id: down-cleans-up
+    kind: safety
+    source: "mattermost/mattermost#37756 (PR description: the down strips the metadata and the carrier rules)"
+    statement: The down migration applies and removes every auto_add and carrier rule, even after a mixed-version window.
+    expect:
+      - migrationSucceeded: migrations/000227_move_auto_add_to_membership_rule.down.sql
+      - invariantHolds: down removes every auto_add and carrier rule
+
+notReproduced:
+  - "The old and new queries approximate each release's behaviour from the PR description, not from Mattermost's Go code."
+  - Whether a mixed-version window exists depends on how Mattermost clusters are upgraded, which was not checked.

@@ -8,13 +8,16 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
+    "probato": "node src/cli.ts",
+    "test": "node --test \"src/*.test.ts\"",
     "rehearse": "node bench/src/rehearse.ts",
     "score": "node bench/src/score.ts",
     "bench": "docker compose up -d --wait db && node bench/src/rehearse.ts && node bench/src/score.ts",
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@flvmnt/pgfence": "0.8.1",

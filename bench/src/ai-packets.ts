@@ -41,6 +41,7 @@ function planLine(s: Step, c: CaseSpec): string | null {
     return null;
   }
   if ("migrate" in s) return `Run migration \`${basename(s.migrate)}\` (one transaction per file).`;
+  if ("hold" in s) return `Another session holds a transaction open for ${s.hold.ms}ms after running: ${s.hold.sql}`;
   const b = s.backfill;
   return `Run the backfill job: \`${basename(b.sql)}\` in batches of ${b.batchSize} ids, from 0 up to the bound read at job start (\`${b.boundSql}\`). After each batch commits, the job saves its checkpoint (last processed id) in a separate statement. If the worker dies, a new worker resumes from the saved checkpoint.`;
 }

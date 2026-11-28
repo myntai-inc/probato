@@ -23,8 +23,10 @@ docker compose up -d --wait db
 ```
 
 ```bash
-PROBATO_CASES_DIR=$PWD/bench/m0.5/real-repo/cases node bench/src/rehearse.ts
+node src/cli.ts rehearse bench/m0.5/real-repo/cases/mattermost-000227/plan.yaml
 ```
+
+The plan states two claims: a hazard (with a mixed-version window, the two releases disagree on the setting), which the rehearsal reproduces, and a safety claim from the PR (the down removes every `auto_add` and carrier rule), which holds. M0.5 ran this case with the bench harness from a `case.json`; M1 rewrote the same steps and invariants as `plan.yaml`.
 
 ## What had to be written by hand
 
@@ -33,7 +35,7 @@ PROBATO_CASES_DIR=$PWD/bench/m0.5/real-repo/cases node bench/src/rehearse.ts
 | `schema.sql` | 0 (fetched) | The table definition from migration 000134, fetched by `fetch.sh` |
 | `seed.sql` | 14 | The rule shapes the up distinguishes (v0.3 rule, legacy wildcard, import-only, named rule only, inactive), read from the up's SQL |
 | `queries.old.sql` / `queries.new.sql` | 10 / 10 | How each release reads and writes the setting. Taken from the PR description, not from Mattermost's Go code, so the queries are approximations |
-| `case.json` (plan and 3 invariants) | about 30 | A release plan we chose: a mixed-version window, then a rollback that runs the down. The PR does not say whether mixed versions are supported for this release |
+| `case.json` (plan and 3 invariants; now `plan.yaml` with 2 claims) | about 30 | A release plan we chose: a mixed-version window, then a rollback that runs the down. The PR does not say whether mixed versions are supported for this release |
 
 The author of this bench (an AI agent) needed a few minutes of wall time. That figure does not measure how long a human on the team would need. What took the effort was reading the PR to learn the two releases' semantics. The SQL files alone did not say which field each release reads.
 

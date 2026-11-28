@@ -65,7 +65,7 @@ pgfence sends anonymous usage telemetry by default. The scoring script sets
 
 ```
 cases/<id>/
-  case.json         story, steps, invariants, expected breakage, relevantRules
+  case.json         story, steps, invariants, expected outcome, relevantRules
   schema.sql        schema before the migration
   seed.sql          synthetic data
   migrations/*.sql  applied in the order the steps list them, one transaction per file
@@ -75,9 +75,23 @@ cases/<id>/
 ```
 
 Steps are `traffic` start/stop for each app version, `migrate`, `backfill`
-(optionally `crashAfterBatch`), and `sleep`. A case counts as broken only if
-every entry in `expectBroken` is observed: a named migration fails, a named
-invariant is violated, or an app version gets query errors after a given step.
+(optionally `crashAfterBatch`), `check` and `sleep`; the same steps a Probato
+plan uses (see the plan format in the [top-level README](../README.md)).
+
+The rehearsal (`npm run rehearse`, part of `npm run bench`) runs each case with
+the engine in `src/`, the same code as `node src/cli.ts rehearse`. A case.json is
+read as a plan whose claims come from its expected outcome (`src/legacy.ts`):
+
+- `expectBroken` becomes a hazard claim. The case counts as broken only if every
+  entry is observed: a named migration fails, a named invariant is violated, or
+  an app version gets query errors after a given step.
+- `expectClean` becomes a safety claim (`allClean`). A fixed variant also carries
+  its paired case's hazard claim when that claim's references exist in the
+  variant (01f and 02f; 03f has no down migration). That hazard should come back
+  "not reproduced".
+
+The run exits non-zero unless every claim gets the verdict the bench expects.
+Reports per case go to `bench/out/reports/<case>.md` and `.json`.
 
 ## Scoring rules
 

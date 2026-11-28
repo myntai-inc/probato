@@ -175,9 +175,27 @@ const versions = {
   node: process.version,
 };
 
+/** A tool that crashes (no parseable output) scores tool-error for that case instead of aborting the run. */
+function safely(name: string, c: CaseSpec, fn: () => ToolScore): ToolScore {
+  try {
+    return fn();
+  } catch (e) {
+    const msg = (e as Error).message.split("\n")[0]!;
+    console.error(`  ${name} failed on ${c.id}: ${msg}`);
+    return { verdict: "tool-error", findings: [], errors: [msg] };
+  }
+}
+
 const rows = loadCases().map((c) => {
   console.error(`scoring ${c.id} ...`);
-  return { c, r: rehearsal.find((x) => x.id === c.id), sq: squawk(c), sqAll: squawk(c, true), st: pgfenceStatic(c), tr: pgfenceTrace(c) };
+  return {
+    c,
+    r: rehearsal.find((x) => x.id === c.id),
+    sq: safely("squawk", c, () => squawk(c)),
+    sqAll: safely("squawk (all rules)", c, () => squawk(c, true)),
+    st: safely("pgfence analyze", c, () => pgfenceStatic(c)),
+    tr: safely("pgfence trace", c, () => pgfenceTrace(c)),
+  };
 });
 writeFileSync(join(OUT_DIR, "score.json"), JSON.stringify(rows.map(({ c, r, sq, sqAll, st, tr }) => ({ id: c.id, broken: r?.broken, control: r?.control, squawk: sq, squawkAllRules: sqAll, pgfenceStatic: st, pgfenceTrace: tr })), null, 2));
 
@@ -210,15 +228,16 @@ md.push("- Squawk and pgfence check each statement for lock and compatibility ha
 md.push("- All five cases are self-authored for this bench (no private incident data). The `relevantRules` lists were committed before the first scoring run, but the author saw tool output while writing the cases. One list was changed after that run, in the tools' favor: Squawk's opt-in `ban-new-write-restriction` was added to scenario 1 once we found it. The raw findings below let you apply your own mapping.");
 md.push("- The scenarios were shaped to pass the default rules, and that shaping is itself a result. Scenario 1 stops at a validated `CHECK (col IS NOT NULL)` instead of going on to `SET NOT NULL` and dropping the CHECK, because those two statements draw Squawk's `adding-not-nullable-field` and `ban-drop-constraint`. Scenario 3 first widened a `CHECK (status IN ...)`; that needs `DROP CONSTRAINT`, which draws `ban-drop-constraint`, so it now adds a row to a lookup table instead. Neither warning describes the overlap or rollback failure, but a reviewer reading them might look closer.");
 md.push("- Scenario 1 is the expand / batched backfill / `CHECK ... NOT VALID` / `VALIDATE` recipe that pgfence's own RULES.md recommends for adding a NOT NULL column. It breaks because old-version inserts arrive after the backfill.");
-md.push("- Scenario 2 breaks even without the crash, because old-version inserts are never counted (under-counts) and comments the new version wrote before the job captured its bound are counted twice. The control run without the crash shows how much the resume adds: compare the over-counted posts with and without it.");
+md.push("- Scenario 2 breaks even without the crash, because old-version inserts are never counted (under-counts) and comments the new version wrote before the job captured its bound are counted twice. The control run without the crash shows how much the resume adds: compare the over-counted posts with and without it. The control is diagnostic only (it is not checked against `expectBroken`), and its small over-count depends on scheduling.");
 md.push("- The rehearsal driver here is a bench harness, not the Probato CLI. It uses synthetic data (100k to 2M rows) and three workers per app version. Counts vary run to run; whether each case breaks did not vary across five runs on one machine (macOS, Docker Desktop).");
 md.push("- pgfence trace runs here on schema-only containers (no rows, no concurrent traffic). Scenario 3 breaks by the down migration failing, not by silently losing data; making that down pass would require rewriting the new version's values.");
 md.push("- Not covered in M0: general-purpose AI code review, Eugene, Atlas, and any public incident reports. See bench/README.md.");
 md.push("");
 md.push("## Raw findings", "");
-for (const { c, sq, st, tr } of rows) {
+for (const { c, sq, sqAll, st, tr } of rows) {
   md.push(`### ${c.id}`, "", `${c.title}. Mechanism: ${c.mechanism}.`, "");
-  for (const [name, s] of [["Squawk", sq], ["pgfence analyze", st], ["pgfence trace", tr]] as const) {
+  if (c.relevantRulesNote) md.push(`Note on relevantRules: ${c.relevantRulesNote}`, "");
+  for (const [name, s] of [["Squawk (default rules)", sq], ["Squawk (all rules)", sqAll], ["pgfence analyze", st], ["pgfence trace", tr]] as const) {
     md.push(`- ${name}: ${s.findings.length ? "" : "no findings"}`);
     for (const f of s.findings) md.push(`  - \`${f.file}\` \`${f.rule}\` (${f.level}): ${f.message.replace(/\|/g, "\\|")}`);
     for (const e of s.errors) md.push(`  - tool error: ${e}`);

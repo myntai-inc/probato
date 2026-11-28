@@ -3,14 +3,15 @@
 Five PostgreSQL migration cases, each reproducible with Docker, and a scoring
 script that runs [Squawk](https://github.com/sbdchd/squawk) and
 [pgfence](https://pgfence.pages.dev/) (static `analyze` and Docker-based
-`trace`) on the same files. Results: [RESULTS.md](RESULTS.md).
+`trace`) on the same migration and backfill files. Results: [RESULTS.md](RESULTS.md).
 
 Three cases are **lint-clean under the default rules** of both tools: every
-statement is the form linters recommend (nullable columns, `CHECK ... NOT VALID`
-then `VALIDATE`, plain DML), and the failure comes only from the sequence around
+statement is the form linters recommend (a nullable column or one with a constant
+default, `CHECK ... NOT VALID` then `VALIDATE`, plain DML), and the failure comes only from the sequence around
 the migration. Two are **control** cases that per-statement linters are designed
 to catch. Squawk is also scored with all of its opt-in rules; one opt-in rule
-(`ban-new-write-restriction`) names scenario 1's hazard.
+(`ban-new-write-restriction`) warns about scenario 1's contract step, though it
+fires on any new constraint regardless of order (see RESULTS.md).
 
 | Case | Kind | What happens |
 |:--|:--|:--|

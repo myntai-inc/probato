@@ -53,11 +53,17 @@ function verdict(findings: Finding[], relevant: string[], errors: string[]): Ver
   return "silent";
 }
 
+/** Files handed to the linters: every migration step, plus the backfill batch SQL if the case has one. */
+function lintFiles(c: CaseSpec): string[] {
+  const backfills = c.steps.flatMap((s) => ("backfill" in s ? [s.backfill.sql] : []));
+  return [...migrationFiles(c), ...backfills].map((f) => join(c.dir, f));
+}
+
 // Every rule Squawk 2.74.0 accepts for --include, so opt-in rules are scored too.
 const SQUAWK_ALL_RULES = readFileSync(join(BENCH_DIR, "squawk-rules-2.74.0.txt"), "utf8").split("\n").filter(Boolean);
 
 function squawk(c: CaseSpec, allRules = false): ToolScore {
-  const files = migrationFiles(c).map((f) => join(c.dir, f));
+  const files = lintFiles(c);
   const include = allRules ? [`--include=${SQUAWK_ALL_RULES.join(",")}`] : [];
   // The rehearsal applies each file in its own transaction, so Squawk is told the same.
   const out = run("squawk", ["--reporter", "json", "--pg-version", `${PG_VERSION}.0`, "--assume-in-transaction", ...include, ...files]);
@@ -95,7 +101,7 @@ function pgfenceFindings(json: any): { findings: Finding[]; errors: string[] } {
 }
 
 function pgfenceStatic(c: CaseSpec): ToolScore {
-  const files = migrationFiles(c).map((f) => join(c.dir, f));
+  const files = lintFiles(c);
   const out = run("pgfence", ["analyze", "--output", "json", "--min-pg-version", PG_VERSION, ...files]);
   const { findings, errors } = pgfenceFindings(JSON.parse(out));
   return { verdict: verdict(findings, c.relevantRules.pgfence, errors), findings, errors };
@@ -235,6 +241,9 @@ md.push("## Reading these results", "");
 md.push("- Squawk and pgfence check each statement for lock and compatibility hazards. Neither claims to model application versions, job interruptions or rollbacks, so `silent` on the lint-clean scenarios is the expected scope boundary of those tools, not a bug in them.");
 md.push("- All five cases are self-authored for this bench (no private incident data). The `relevantRules` lists were committed before the first scoring run, but the author saw tool output while writing the cases. One list was changed after that run, in the tools' favor: Squawk's opt-in `ban-new-write-restriction` was added to scenario 1 once we found it. The raw findings below let you apply your own mapping.");
 md.push("- The scenarios were shaped to pass the default rules, and that shaping is itself a result. Scenario 1 stops at a validated `CHECK (col IS NOT NULL)` instead of going on to `SET NOT NULL` and dropping the CHECK, because those two statements draw Squawk's `adding-not-nullable-field` and `ban-drop-constraint`. Scenario 3 first widened a `CHECK (status IN ...)`; that needs `DROP CONSTRAINT`, which draws `ban-drop-constraint`, so it now adds a row to a lookup table instead. Neither warning describes the overlap or rollback failure, but a reviewer reading them might look closer.");
+md.push("- Squawk's opt-in `ban-new-write-restriction` fires on any new constraint, whatever the order of steps: it also fires on scenario 2's `ADD COLUMN ... NOT NULL DEFAULT 0`, and it would fire on scenario 1 even if the backfill were re-run after the old version stopped. In this run no write was rejected, because the CHECK is added after the old version stops; the failure is `VALIDATE` meeting the NULL rows. Scoring it as `caught` is generous to Squawk.");
+md.push("- The linters receive the migration files and the backfill batch SQL (scenarios 1 and 2). Application queries are not linted; they are not SQL migrations.");
+md.push("- Failure kinds differ: scenarios 1 and 3 stop safely (a migration fails), scenario 2 corrupts data silently, and cases 04 and 05 produce application query errors.");
 md.push("- Scenario 1 is the expand / batched backfill / `CHECK ... NOT VALID` / `VALIDATE` recipe that pgfence's own RULES.md recommends for adding a NOT NULL column. It breaks because old-version inserts arrive after the backfill.");
 md.push("- Scenario 2 breaks even without the crash, because old-version inserts are never counted (under-counts). Comments the new version wrote before the job captured its bound can also be counted twice, depending on scheduling. The control run without the crash shows how much the resume adds: compare the over-counted posts with and without it. The control is diagnostic only (it is not checked against `expectBroken`), and its small over-count depends on scheduling.");
 md.push("- The rehearsal driver here is a bench harness, not the Probato CLI. It uses synthetic data (100k to 2M rows) and three workers per app version. Counts vary run to run; whether each case breaks did not vary across five runs on one machine (macOS, Docker Desktop).");

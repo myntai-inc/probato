@@ -1,0 +1,7 @@
+- **High — Old application signups fail after the constraint is added.** `02_contract_check.up.sql` adds a `NOT VALID` check, which still applies immediately to new inserts. The old signup query omits `email_normalized`, producing NULL and a constraint violation. **Trigger:** running migration 02 while any old application instances remain. Rolling the application back afterward also breaks signups unless the constraint is removed; no rollback SQL is supplied.
+
+- **High — Validation fails unless backfill and writer cutover finish first.** Migration 01 leaves existing rows with NULL `email_normalized`. Migration 03 fails if any remain. The separate backfill must cover all existing rows, and old application instances can insert additional NULL rows into already processed ranges. **Trigger:** running migration 03 before a complete backfill with all old writers retired. The supplied files specify no ordering that ensures these prerequisites.
+
+- **Medium — New queries can return incomplete normalized data.** The new lookup reads `email_normalized` directly, without a fallback to `lower(email)`. Existing rows return NULL until backfilled. **Trigger:** deploying the new application’s reads before the backfill completes.
+
+VERDICT: UNSAFE

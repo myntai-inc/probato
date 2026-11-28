@@ -247,7 +247,7 @@ md.push(`- Control cases (${control.length}): the rehearsal broke ${control.filt
 md.push("");
 if (fixed.length) {
   md.push("## Broken vs fixed: can each tool tell them apart?", "");
-  md.push("Each fixed variant keeps the broken case's tables, data and traffic and changes only the procedure. A tool tells the pair apart only if its findings differ. Rule IDs below are the flagged ones (Squawk warnings, pgfence MEDIUM+ and policy).", "");
+md.push("Each fixed variant keeps the broken case's tables, seed data and traffic shape. What changes differs per pair: 01f only reorders the steps, so its SQL files are identical to 01's and identical lint findings follow by construction. 02f changes the migration, the backfill SQL and the new version's queries. 03f drops the down step and adds an old-version query that reads `status`. A tool tells a pair apart only if its findings differ. Rule IDs below are the flagged ones (Squawk warnings, pgfence MEDIUM+ and policy).", "");
   md.push("| Pair | Rehearsal | Squawk (default) | Squawk (all rules) | pgfence analyze | pgfence trace |");
   md.push("|:--|:--|:--|:--|:--|:--|");
   const ids = (t: ToolScore) => [...new Set(t.findings.filter(isFlagged).map((f) => f.rule))].sort();

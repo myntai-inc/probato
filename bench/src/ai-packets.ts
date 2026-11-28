@@ -7,12 +7,18 @@
  *
  * Usage: node bench/src/ai-packets.ts
  */
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { BENCH_DIR, loadCases, readCaseFile, type CaseSpec, type Step } from "./cases.ts";
 
 const OUT = join(BENCH_DIR, "m0.5", "ai-review");
-const PACKETS = join(OUT, "packets");
+// "plan": SQL plus a release plan written from the steps. "sqlonly": the SQL alone.
+const VARIANT = process.argv[2] === "sqlonly" ? "sqlonly" : "plan";
+const PACKETS = join(OUT, VARIANT === "plan" ? "packets" : "packets-sqlonly");
+
+/** Drop SQL line comments, so a fixed variant's comments cannot state the answer. */
+const stripComments = (sql: string) =>
+  sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").replace(/^\n+/, "");
 
 function planLine(s: Step, c: CaseSpec): string | null {
   if ("sleep" in s || "check" in s) return null;
@@ -34,11 +40,15 @@ function packet(c: CaseSpec, dir: string): void {
   const migs = c.steps.flatMap((s) => ("migrate" in s ? [s.migrate] : []));
   const bfs = c.steps.flatMap((s) => ("backfill" in s ? [s.backfill.sql] : []));
   for (const f of [...files, ...new Set([...migs, ...bfs])]) {
-    if (existsSync(join(c.dir, f))) copyFileSync(join(c.dir, f), join(dir, basename(f)));
+    if (!existsSync(join(c.dir, f))) continue;
+    const text = readFileSync(join(c.dir, f), "utf8");
+    // Query files need their -- name / -- params annotations; other SQL loses its comments.
+    writeFileSync(join(dir, basename(f)), f.startsWith("queries.") ? text.replace(/^-- (Previous|New) release.*\n/m, "") : stripComments(text));
   }
   // Trailing "stop" steps only end the rehearsal; they are not part of a release plan.
   let last = c.steps.length;
   while (last > 0 && ("sleep" in c.steps[last - 1]! || ("traffic" in c.steps[last - 1]! && (c.steps[last - 1] as { action: string; note?: string }).action === "stop" && !(c.steps[last - 1] as { note?: string }).note?.includes("rollback")))) last--;
+  const listed = [...files, ...new Set([...migs, ...bfs])].filter((f) => existsSync(join(c.dir, f))).map((f) => basename(f));
   const plan = c.steps.slice(0, last).map((s) => planLine(s, c)).filter((x): x is string => Boolean(x));
   const rows = readCaseFile(c, "seed.sql").match(/generate_series\(1, (\d+)\)/g)?.map((m) => m.match(/\d+\)$/)![0].slice(0, -1)) ?? [];
   writeFileSync(
@@ -53,10 +63,9 @@ function packet(c: CaseSpec, dir: string): void {
       "",
       `Data size: ${rows.length ? rows.map((n) => Number(n).toLocaleString("en-US")).join(" / ") + " rows in the main tables" : "see schema"}. The application uses a 500 ms statement_timeout and lock_timeout.`,
       "",
-      "## Release plan, in order",
-      "",
-      ...plan.map((p, i) => `${i + 1}. ${p}`),
-      "",
+      ...(VARIANT === "plan"
+        ? ["## Release plan, in order", "", ...plan.map((p, i) => `${i + 1}. ${p}`), ""]
+        : ["No release plan is given: judge the change from the SQL alone, assuming a typical deployment.", "", "Files in this packet:", ...listed.map((f) => `- \`${f}\``), ""]),
     ].join("\n"),
   );
 }
@@ -73,5 +82,5 @@ cases.forEach((c, i) => {
   key[letter] = c.id;
   packet(c, join(PACKETS, letter));
 });
-writeFileSync(join(OUT, "key.json"), JSON.stringify(key, null, 2) + "\n");
+if (VARIANT === "plan") writeFileSync(join(OUT, "key.json"), JSON.stringify(key, null, 2) + "\n");
 console.log(key);

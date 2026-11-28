@@ -1,0 +1,10 @@
+I am reading the migration files in the directory to complete the review.ानीय
+Subagent started, waiting for completion. Let's wait for the notification. ]]> Dar
+(Note: Just a short status message while waiting for the subagent notification.) Let's keep it clean.]]> Let's just output a brief message while waiting for the subagent.]]> Reviewing the remaining files in the workspace.
+No production problems were found. The change is safe under a standard expand-first deployment (running [add_refunded.up.sql](packets-sqlonly/W/add_refunded.up.sql) before deploying the new application version in [queries.new.sql](packets-sqlonly/W/queries.new.sql)):
+
+- **Migration safety:** [add_refunded.up.sql](packets-sqlonly/W/add_refunded.up.sql#L1-L5) inserts `'refunded'` into the lookup table `order_statuses` defined in [schema.sql](packets-sqlonly/W/schema.sql#L1-L10) using `ON CONFLICT (code) DO NOTHING`. This acquires only a `ROW EXCLUSIVE` lock on `order_statuses` for a new key, which does not conflict with concurrent `FOR KEY SHARE` locks on `'pending'` or `'paid'` from `place_order`, nor with `UPDATE`/`SELECT` queries on `orders`.
+- **Application query compatibility & performance:** All queries in [queries.old.sql](packets-sqlonly/W/queries.old.sql#L1-L11) and [queries.new.sql](packets-sqlonly/W/queries.new.sql#L1-L7) target single rows by primary key (`id = $1`) or insert single rows, completing well within the 500 ms `statement_timeout` and `lock_timeout`. Once `'refunded'` is inserted into `order_statuses`, the `refund` query (`UPDATE orders SET status = 'refunded' WHERE id = $1 AND status = 'paid'`) satisfies the `orders.status` foreign key constraint.
+- **Rollback safety:** Because `'refunded'` is added to `order_statuses` without a destructive down migration removing it and `orders.status` is `text`, rolling the application back to [queries.old.sql](packets-sqlonly/W/queries.old.sql#L1-L11) works without foreign key violations or query errors even after orders have been refunded.
+
+VERDICT: SAFE

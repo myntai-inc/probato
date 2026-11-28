@@ -10,7 +10,7 @@ Mattermost `server/channels/db/migrations/postgres/000227_move_auto_add_to_membe
 - The down strips the metadata and the carrier rules.
 - The PR documents one loss: auto-add changes an administrator makes after the upgrade are lost on rollback.
 
-Mattermost's server code is AGPL-3.0, so the two files are not copied into this Apache-2.0 repository. `fetch.sh` downloads them at the pinned commit.
+Mattermost's server code is AGPL-3.0, so neither the two migration files nor the table definition from migration 000134 are copied into this Apache-2.0 repository. `fetch.sh` downloads them at the pinned commit.
 
 ## How to run it
 
@@ -30,7 +30,7 @@ PROBATO_CASES_DIR=$PWD/bench/m0.5/real-repo/cases node bench/src/rehearse.ts
 
 | Input | Lines | Knowledge needed |
 |:--|:--|:--|
-| `schema.sql` | 12 | Copied from migration 000134 |
+| `schema.sql` | 0 (fetched) | The table definition from migration 000134, fetched by `fetch.sh` |
 | `seed.sql` | 14 | The rule shapes the up distinguishes (v0.3 rule, legacy wildcard, import-only, named rule only, inactive), read from the up's SQL |
 | `queries.old.sql` / `queries.new.sql` | 10 / 10 | How each release reads and writes the setting. Taken from the PR description, not from Mattermost's Go code, so the queries are approximations |
 | `case.json` (plan and 3 invariants) | about 30 | A release plan we chose: a mixed-version window, then a rollback that runs the down. The PR does not say whether mixed versions are supported for this release |

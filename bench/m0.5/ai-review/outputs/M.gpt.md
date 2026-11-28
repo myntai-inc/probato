@@ -1,3 +1,3 @@
-- **High — Incorrect comment counts during rollout and backfill.** Migration 01 initializes every existing post’s `comment_count` to zero; the trigger counts only subsequent inserts. **Step 3** deploys readers that use this counter before historical comments are counted in step 4. Those readers return understated counts, including zero for posts with existing comments. Counts remain incomplete until the relevant backfill batches finish. Complete the backfill before deploying the new read query.
+- **High — Incorrect comment counts during rollout and backfill.** Step 2 initializes every post’s `comment_count` to zero, and the trigger counts only subsequent inserts. Step 3 switches new pods to reading this counter before step 4 counts existing comments. Posts with existing comments therefore return understated counts; old and new pods can return different counts for the same post. Counts remain incomplete until the relevant backfill batches finish.
 
 VERDICT: UNSAFE

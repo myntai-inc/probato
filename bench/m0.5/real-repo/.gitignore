@@ -1,1 +1,2 @@
 cases/*/migrations/
+cases/*/schema.sql

@@ -7,4 +7,7 @@ mkdir -p "$DIR"
 for f in 000227_move_auto_add_to_membership_rule.up.sql 000227_move_auto_add_to_membership_rule.down.sql; do
   curl -fsSL "https://raw.githubusercontent.com/mattermost/mattermost/$REV/server/channels/db/migrations/postgres/$f" -o "$DIR/$f"
 done
-echo "fetched into $DIR"
+# schema.sql: AccessControlPolicies as created by migration 000134 (the history table is not needed).
+curl -fsSL "https://raw.githubusercontent.com/mattermost/mattermost/$REV/server/channels/db/migrations/postgres/000134_create_access_control_policies.up.sql" \
+  | awk '/CREATE TABLE IF NOT EXISTS AccessControlPolicies \(/,/^\);/' > "$DIR/../schema.sql"
+echo "fetched into $DIR and $DIR/../schema.sql"

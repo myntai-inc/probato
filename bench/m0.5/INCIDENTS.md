@@ -5,8 +5,8 @@ Goal: check whether real PostgreSQL migration incidents fall outside what per-st
 Method:
 - An AI research agent (Claude, web search plus page fetches, 2026-11-28) collected 23 public incident reports and postmortems in which a schema migration or backfill caused an outage, data problems, or a blocked deploy or rollback.
 - It classified each incident into one primary mechanism.
-- We spot-checked 2 sources by fetching them again (#7 and #8). Both matched; #7 turned out to combine a bad deploy with the incompatible migration.
-- The other summaries are the agent's. Six of them (#2, #3, #4, #9, #10, #20) come from short page summaries rather than a full read.
+- We re-fetched 10 sources (#7 to #16) to check the summaries. Seven matched as written; #7 combines a bad deploy with the incompatible migration; #9's cause is only suspected on the page ("It appears"); #10's page does not say why the NOT NULL constraint caused errors, so it is counted as OTHER, not OVERLAP; #16 concerns a not-null constraint.
+- The other 13 summaries are the agent's and were not re-checked. Four of them (#2, #3, #4, #20) come from short page summaries rather than a full read.
 
 Buckets:
 - LOCK: a single statement's lock or rewrite blocked traffic.
@@ -28,14 +28,14 @@ The last column records whether a linter's default rules would plausibly have fl
 | 6 | [GitLab #22642](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/22642) | 2026-08-05 | post-deploy migration hit lock timeouts behind a wraparound vacuum; deploy blocked | LOCK | no (environmental) |
 | 7 | [Gist post-mortem](https://gist.github.com/dwbutler/2910806f9204b0fffa77fb27356579b8) | 2018 | column dropped while old servers ran (PG::UndefinedColumn), combined with a bad deploy; 14 min | STATEMENT-COMPAT | yes |
 | 8 | [GitLab #5171](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/5171) | 2021-07-15 | ADD COLUMN; running Rails processes had a stale schema cache, UNION column mismatch, 500s until restart | OVERLAP | no |
-| 9 | [GitLab #375343](https://gitlab.com/gitlab-org/gitlab/-/issues/375343) | not stated | saves failed with "unknown attribute" after a column was added; restart fixed it (cause is a hypothesis) | OVERLAP (inferred) | no |
-| 10 | [GitLab #17665](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/17665) | not stated | "add and backfill" migration with NOT NULL caused errors; fixed by removing the constraint (mechanism inferred) | OVERLAP (inferred) | unclear |
+| 9 | [GitLab #375343](https://gitlab.com/gitlab-org/gitlab/-/issues/375343) | not stated | saves failed with "unknown attribute" after a column was added; restart fixed it (stale schema cache is suspected) | OVERLAP (suspected) | no |
+| 10 | [GitLab #17665](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/17665) | not stated | "add and backfill" migration with a NOT NULL constraint caused errors for agent users; fixed by removing the constraint; the page does not say why | OTHER (cause not stated) | unclear |
 | 11 | [Retool](https://dev.to/retool/running-a-safe-postgres-migration-1hln) | pub. 2021-03-03 | runaway UPDATE in one transaction held row locks ~2 min | BACKFILL | unclear |
 | 12 | [GitLab infra #3235](https://gitlab.com/gitlab-com/infrastructure/issues/3235) | 2017-11-16 | 4.7M-row post-migration update; replica lag ~27 GB, stale reads and 404s | BACKFILL | no |
 | 13 | [GitLab infra #3460](https://gitlab.com/gitlab-com/infrastructure/issues/3460) | 2017-12-24 | failed background migration silently rescheduled; big DELETE pinned the primary | BACKFILL | no |
 | 14 | [Photoroom](https://www.photoroom.com/inside-photoroom/how-a-read-replica-almost-took-down-its-primary-database) | pub. 2026-10-26 | backfill outpaced a lagging replica; retained WAL grew to 31.7 TB | BACKFILL | no |
 | 15 | [GitLab #2731](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/2731) | 2020-09-22 | data-cleanup migration crashed on production-only rows; rollback unsafe | BACKFILL | no |
-| 16 | [GitLab #20515](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/20515) | 2025-09-11 | new check constraint failed because an earlier backfill missed rows | BACKFILL | no |
+| 16 | [GitLab #20515](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/20515) | 2025-09-11 | a not-null constraint failed on staging because an earlier backfill missed invalid rows | BACKFILL | no |
 | 17 | [incident.io](https://status.incident.io/incidents/01JRDFKAGE07YYDY0KZR137BX3/write-up) | 2025-04-09 | create-table + index interacted with PGAudit; locks hung | OTHER | no |
 | 18 | [GitLab #7762](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/7762) | 2022-09-19 | rename helper failed on an expression index; steps in the wrong order | OTHER | no |
 | 19 | [GitLab #21054](https://gitlab.com/gitlab-com/gl-infra/production/-/issues/21054) | 2026-01-07 | post-deploy migration exceeded its 50 min timeout | OTHER | no |
@@ -50,10 +50,10 @@ The last column records whether a linter's default rules would plausibly have fl
 |:--|:--|
 | LOCK | 6 |
 | STATEMENT-COMPAT | 1 |
-| OVERLAP | 3 (2 of them inferred) |
+| OVERLAP | 2 (1 confirmed, 1 suspected) |
 | BACKFILL | 6 |
 | ROLLBACK as the primary cause | 0 (a worsening factor in #7, #15, #21, #22) |
-| OTHER | 7 |
+| OTHER | 8 |
 
 Default linter rules plausibly flag about 4 of the 23. About 7 are unclear and 12 are not flagged.
 
@@ -61,7 +61,7 @@ Default linter rules plausibly flag about 4 of the 23. About 7 are unclear and 1
 
 - **Supports the premise.** Most of these incidents are not per-statement lint findings.
 - **Backfill is the best-evidenced class beyond lint**, but mostly as load, replication lag, and missed rows (#16). No public postmortem we found had a checkpoint/resume or idempotency bug as its primary cause. That is the mechanism of bench scenario 2.
-- **Overlap shows up**, but often as stale ORM schema caches (#8, #9) rather than as old-version writes after a backfill (bench scenario 1). #16 is close to scenario 1: a constraint failed because a backfill missed rows.
+- **Overlap shows up**, as stale ORM schema caches (#8, and #9 suspected), not as old-version writes after a backfill (bench scenario 1). #16 is the closest to scenario 1: a not-null constraint failed because a backfill missed rows.
 - **Rollback is never the root cause.** It makes recovery worse. Bench scenario 3 ("the down fails") matches that secondary role, not a primary one.
 - **LOCK remains common (6 of 23)**, and per-statement lock tools already cover most of it. Even so, #2 and #6 are environmental (a vacuum blocked the lock), so no static check would catch them either.
 

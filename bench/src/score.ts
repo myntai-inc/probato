@@ -13,6 +13,7 @@ import type { CaseResult } from "./rehearse.ts";
 
 const BIN = join(BENCH_DIR, "..", "node_modules", ".bin");
 const PG_VERSION = "17";
+const PG_IMAGE = "postgres:17.7"; // keep in sync with docker-compose.yml
 // pgfence sends anonymous usage telemetry by default; the bench opts out.
 const ENV = { ...process.env, DO_NOT_TRACK: "1", PGFENCE_TELEMETRY: "0" };
 
@@ -62,25 +63,23 @@ function squawk(c: CaseSpec): ToolScore {
   return { verdict: verdict(findings, c.relevantRules.squawk, []), findings, errors: [] };
 }
 
-function pgfenceFindings(json: any, keep?: (file: string, statement: string) => boolean): { findings: Finding[]; errors: string[] } {
+function pgfenceFindings(json: any): { findings: Finding[]; errors: string[] } {
   const findings: Finding[] = [];
   const errors: string[] = [];
   for (const r of json.results) {
     const file = String(r.filePath).split("/").pop()!;
     for (const ch of r.checks ?? []) {
-      if (keep && !keep(file, ch.statement ?? "")) continue;
       if (ch.verification === "error" || ch.verification === "cascade-error" || String(ch.ruleId).startsWith("trace-error")) {
-        errors.push(`${ch.ruleId}: ${ch.message}`);
+        errors.push(`${file} ${ch.ruleId}: ${ch.executionError ?? ch.message}`);
         continue;
       }
-      findings.push({ file, rule: ch.ruleId, level: ch.risk, message: ch.message });
+      const tag = ch.verification && ch.verification !== "static" ? ` [trace: ${ch.verification}]` : "";
+      findings.push({ file, rule: ch.ruleId, level: ch.risk, message: ch.message + tag });
     }
-    if (!keep) {
-      for (const p of r.policyViolations ?? []) {
-        findings.push({ file, rule: p.ruleId, level: `policy-${p.severity}`, message: p.message });
-      }
+    for (const p of r.policyViolations ?? []) {
+      findings.push({ file, rule: p.ruleId, level: `policy-${p.severity}`, message: p.message });
     }
-    for (const e of r.errors ?? []) errors.push(typeof e === "string" ? e : JSON.stringify(e));
+    // In trace output `errors` is a count; the messages arrive as error checks above.
   }
   return { findings, errors };
 }
@@ -92,30 +91,31 @@ function pgfenceStatic(c: CaseSpec): ToolScore {
   return { verdict: verdict(findings, c.relevantRules.pgfence, errors), findings, errors };
 }
 
-const norm = (s: string) => s.replace(/--[^\n]*/g, "").replace(/\s+/g, " ").replace(/;\s*$/, "").trim().toLowerCase();
-
 /**
- * pgfence trace runs each file in its own schema, so for every migration step
- * we hand it one file: schema + earlier steps + this step, and keep only the
- * checks that belong to this step's statements.
+ * pgfence trace starts its own Postgres container and creates a fresh database
+ * from template1. For each migration step we build a throwaway image whose
+ * template1 already holds the schema plus the earlier steps, then trace that
+ * step's file alone (putting the schema in the same file would make pgfence
+ * treat the tables as created by the migration and skip its static rules).
  */
 function pgfenceTrace(c: CaseSpec): ToolScore {
   const files = migrationFiles(c);
-  const dir = join(OUT_DIR, "trace", c.id);
-  mkdirSync(dir, { recursive: true });
   const findings: Finding[] = [];
   const errors: string[] = [];
-  let prefix = readCaseFile(c, "schema.sql") + "\n";
-  for (const f of files) {
-    const body = readCaseFile(c, f);
-    const mine = new Set(body.split(/;\s*\n/).map(norm).filter((s) => s && !s.startsWith("set ")));
-    const combined = join(dir, f.replace(/\//g, "__"));
-    writeFileSync(combined, `${prefix}\n-- ==== step: ${f}\n${body}`);
-    const out = run("pgfence", ["trace", "--output", "json", "--pg-version", PG_VERSION, combined]);
-    const r = pgfenceFindings(JSON.parse(out), (_file, stmt) => mine.has(norm(stmt)));
-    findings.push(...r.findings.map((x) => ({ ...x, file: f.split("/").pop()! })));
+  let setup = readCaseFile(c, "schema.sql") + "\n";
+  for (const [i, f] of files.entries()) {
+    const ctx = join(OUT_DIR, "trace", c.id, String(i));
+    mkdirSync(ctx, { recursive: true });
+    writeFileSync(join(ctx, "setup.sql"), setup);
+    writeFileSync(join(ctx, "01_setup.sh"), '#!/bin/sh\nset -e\npsql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d template1 -f /setup.sql\n');
+    writeFileSync(join(ctx, "Dockerfile"), `FROM ${PG_IMAGE}\nCOPY setup.sql /setup.sql\nCOPY 01_setup.sh /docker-entrypoint-initdb.d/\n`);
+    const tag = `probato-trace:${c.id}-${i}`;
+    execFileSync("docker", ["build", "-q", "-t", tag, ctx], { stdio: ["ignore", "ignore", "inherit"] });
+    const out = run("pgfence", ["trace", "--output", "json", "--docker-image", tag, join(c.dir, f)]);
+    const r = pgfenceFindings(JSON.parse(out));
+    findings.push(...r.findings);
     errors.push(...r.errors);
-    prefix += `\n${body}`;
+    setup += `\n${readCaseFile(c, f)}`;
   }
   return { verdict: verdict(findings, c.relevantRules.pgfence, errors), findings, errors };
 }
@@ -173,6 +173,13 @@ const count = (xs: typeof rows, k: "sq" | "st" | "tr") => xs.filter((x) => x[k].
 md.push("## Summary", "");
 md.push(`- Lint-clean scenarios (${lintClean.length}): rehearsal broke ${lintClean.filter((x) => x.r?.broken).length}/${lintClean.length}; Squawk caught ${count(lintClean, "sq")}/${lintClean.length}; pgfence analyze caught ${count(lintClean, "st")}/${lintClean.length}; pgfence trace caught ${count(lintClean, "tr")}/${lintClean.length}.`);
 md.push(`- Control cases (${control.length}): rehearsal broke ${control.filter((x) => x.r?.broken).length}/${control.length}; Squawk caught ${count(control, "sq")}/${control.length}; pgfence analyze caught ${count(control, "st")}/${control.length}; pgfence trace caught ${count(control, "tr")}/${control.length}.`);
+md.push("");
+md.push("## Reading these results", "");
+md.push("- Squawk and pgfence check each statement for lock and compatibility hazards. Neither claims to model application versions, job interruptions or rollbacks, so `silent` on the lint-clean scenarios is the expected scope boundary of those tools, not a bug in them.");
+md.push("- All five cases are self-authored for this bench (no private incident data). The `relevantRules` mapping was written by the same author; the raw findings below let you apply your own mapping.");
+md.push("- The rehearsal driver here is a bench harness, not the Probato CLI. It uses synthetic data (100k to 2M rows) and three workers per app version. Counts vary run to run; whether each case breaks did not vary across five runs on one machine (macOS, Docker Desktop).");
+md.push("- pgfence trace runs here on schema-only containers (no rows, no concurrent traffic). Scenario 3 breaks by the down migration failing, not by silently losing data; making that down pass would require rewriting the new version's values.");
+md.push("- Not covered in M0: general-purpose AI code review, Eugene, Atlas, and any public incident reports. See bench/README.md.");
 md.push("");
 md.push("## Raw findings", "");
 for (const { c, sq, st, tr } of rows) {

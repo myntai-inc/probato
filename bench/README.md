@@ -1,0 +1,84 @@
+# Bench (M0)
+
+Five PostgreSQL migration cases, each reproducible with Docker, and a scoring
+script that runs [Squawk](https://github.com/sbdchd/squawk) and
+[pgfence](https://pgfence.pages.dev/) (static `analyze` and Docker-based
+`trace`) on the same files. Results: [RESULTS.md](RESULTS.md).
+
+Three cases are **lint-clean**: every statement is the form linters recommend
+(nullable columns, `CHECK ... NOT VALID` then `VALIDATE`, plain DML), and the
+failure comes only from the sequence around the migration. Two are **control**
+cases that per-statement linters are designed to catch.
+
+| Case | Kind | What happens |
+|:--|:--|:--|
+| `01-expand-old-writer` | scenario 1 | Expand adds a nullable column and backfills it while old pods still insert rows without it. The later contract (`CHECK ... NOT VALID`, `VALIDATE`) fails on those rows. |
+| `02-backfill-resume` | scenario 2 | A batched counter backfill (relative `UPDATE`) is killed after a batch commits but before its checkpoint is saved; the resumed job re-applies the batch. Old pods add comments the counter never sees. |
+| `03-rollback-new-values` | scenario 3 | The up adds a status value; the new version uses it; the mirror-image down cannot remove it because rows still reference it, so the rollback fails. |
+| `04-direct-rename` | control | Direct `RENAME COLUMN` while old pods still query the old name. |
+| `05-blocking-index` | control | `CREATE INDEX` without `CONCURRENTLY` on 2M rows blocks inserts past the app's `statement_timeout`. |
+
+## Re-run it
+
+Requirements: Docker, and Node 24+ for the scoring step.
+
+Only the rehearsal (no Node needed):
+
+```bash
+docker compose run --rm --build bench
+```
+
+Rehearsal plus scoring (writes `bench/RESULTS.md`, raw output in `bench/out/`):
+
+```bash
+npm ci
+```
+
+```bash
+npm run bench
+```
+
+`npm run bench` starts the Postgres service from `docker-compose.yml`
+(`postgres:17.7`, port 55432), rehearses each case in its own database, then
+runs `squawk-cli@2.74.0` and `@flvmnt/pgfence@0.8.1` (pinned in
+`package-lock.json`). pgfence trace builds one throwaway image per migration
+step (`probato-trace:<case>-<n>`) whose `template1` holds the schema plus the
+earlier steps. Remove them afterwards with
+`docker image rm $(docker images -q probato-trace)`.
+
+pgfence sends anonymous usage telemetry by default. The scoring script sets
+`DO_NOT_TRACK=1` and `PGFENCE_TELEMETRY=0` for every pgfence call.
+
+## Case layout
+
+```
+cases/<id>/
+  case.json         story, steps, invariants, expected breakage, relevantRules
+  schema.sql        schema before the migration
+  seed.sql          synthetic data
+  migrations/*.sql  applied in the order the steps list them, one transaction per file
+  queries.old.sql   queries of the old app version (-- name / -- params annotations)
+  queries.new.sql   queries of the new app version
+  backfill.sql      one backfill batch ($1 = last id, $2 = batch upper bound), if any
+```
+
+Steps are `traffic` start/stop for each app version, `migrate`, `backfill`
+(optionally `crashAfterBatch`), and `sleep`. A case counts as broken only if
+every entry in `expectBroken` is observed: a named migration fails, a named
+invariant is violated, or an app version gets query errors after a given step.
+
+## Scoring rules
+
+For each tool, a case is `caught` if the tool reports one of the rules listed
+in that case's `relevantRules` at warning level (Squawk) or MEDIUM risk and
+above (pgfence). `noted-low` means the rule appeared but was rated LOW/SAFE.
+`flagged-other` means the tool warned about something else. `silent` means
+nothing above LOW. The `relevantRules` lists were committed before the first
+scoring run; the raw findings are in RESULTS.md so anyone can re-map them.
+
+## Limits
+
+- Self-authored cases, five of them. No incident data from private sources.
+- Synthetic data and three workers per app version. This shows that the
+  failure exists, not how often it happens in production.
+- Generic AI review is not compared in M0.

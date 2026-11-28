@@ -22,6 +22,9 @@ fires on any new constraint regardless of order (see RESULTS.md).
 | `03-rollback-new-values` | scenario 3 | The up adds a status value; the new version uses it; the mirror-image down cannot remove it because rows still reference it, so the rollback fails. |
 | `04-direct-rename` | control | Direct `RENAME COLUMN` while old pods still query the old name. |
 | `05-blocking-index` | control | `CREATE INDEX` without `CONCURRENTLY` on 2M rows blocks inserts past the app's `statement_timeout`. |
+| `01f`, `02f`, `03f` | fixed variants | Same data and traffic as 01-03 with a safe procedure; the rehearsal must pass them (`expectClean`). |
+
+M0.5 follow-up checks (fixed variants, a generic AI review, public incidents, one real migration): [m0.5/README.md](m0.5/README.md).
 
 ## Re-run it
 

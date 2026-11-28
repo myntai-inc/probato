@@ -1,0 +1,33 @@
+{
+  "title": "Mattermost 000227: move auto-add from Active onto the membership rule, with a mixed-version window and a rollback",
+  "scenario": null,
+  "origin": "mattermost/mattermost server/channels/db/migrations/postgres/000227 at d4d4e42a7a (PR #37756), fetched by fetch.sh; schema from 000134; data, queries and plan written for this bench",
+  "lintClean": false,
+  "story": "The up stamps metadata.auto_add from Active and leaves Active alone, so the previous release keeps its behaviour after a binary rollback. We rehearse what the PR does not describe: old and new servers running together for a while (old admins toggle Active, new admins switch auto_add off), then a rollback that runs the down.",
+  "mechanism": "during a mixed-version window the two releases read and write different fields for the same setting",
+  "relevantRules": { "squawk": [], "pgfence": [] },
+  "steps": [
+    { "traffic": "old", "action": "start" },
+    { "sleep": 300 },
+    { "migrate": "migrations/000227_move_auto_add_to_membership_rule.up.sql" },
+    { "check": "every Active policy has auto_add right after the up" },
+    { "traffic": "new", "action": "start" },
+    { "sleep": 1000 },
+    { "traffic": "old", "action": "stop", "note": "rolling deploy finished" },
+    { "check": "old and new agree on auto-add at the end of the overlap" },
+    { "sleep": 500 },
+    { "traffic": "new", "action": "stop", "note": "rollback: new version taken out" },
+    { "migrate": "migrations/000227_move_auto_add_to_membership_rule.down.sql" },
+    { "traffic": "old", "action": "start" },
+    { "sleep": 300 },
+    { "traffic": "old", "action": "stop" }
+  ],
+  "invariants": [
+    { "name": "every Active policy has auto_add right after the up", "sql": "SELECT count(*) = 0 AS ok, count(*) || ' Active policies without auto_add' AS detail FROM AccessControlPolicies WHERE Active AND NOT coalesce(Data -> 'rules' @> '[{\"metadata\": {\"auto_add\": \"always\"}}]', false)" },
+    { "name": "old and new agree on auto-add at the end of the overlap", "sql": "SELECT count(*) = 0 AS ok, count(*) || ' policies where Active and auto_add disagree' AS detail FROM AccessControlPolicies WHERE Active <> coalesce(Data -> 'rules' @> '[{\"metadata\": {\"auto_add\": \"always\"}}]', false)" },
+    { "name": "down removes every auto_add and carrier rule", "sql": "SELECT count(*) = 0 AS ok, count(*) || ' policies still holding auto_add or a carrier rule' AS detail FROM AccessControlPolicies p WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.Data -> 'rules') = 'array' THEN p.Data -> 'rules' ELSE '[]'::jsonb END) r WHERE r -> 'metadata' -> 'auto_add' IS NOT NULL OR (coalesce(r ->> 'expression', '') = '' AND coalesce(r ->> 'name', '') = ''))" }
+  ],
+  "expectBroken": [
+    { "invariantFailed": "old and new agree on auto-add at the end of the overlap" }
+  ]
+}

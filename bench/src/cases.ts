@@ -3,12 +3,14 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const BENCH_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-export const CASES_DIR = join(BENCH_DIR, "cases");
+export const CASES_DIR = process.env.PROBATO_CASES_DIR ?? join(BENCH_DIR, "cases");
 export const OUT_DIR = join(BENCH_DIR, "out");
 
 export type Step =
   | { traffic: "old" | "new"; action: "start" | "stop"; note?: string }
   | { sleep: number }
+  /** Evaluate the named invariant at this point instead of at the end. */
+  | { check: string }
   | { migrate: string }
   | {
       backfill: {

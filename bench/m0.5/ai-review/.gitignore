@@ -1,0 +1,4 @@
+outputs/**/*.log
+outputs/**/*.json
+outputs/*.log
+outputs/*.json

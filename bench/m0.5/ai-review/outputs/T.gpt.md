@@ -1,0 +1,5 @@
+- **High — Application inserts can time out during index creation.** `01_add_index.up.sql` uses ordinary `CREATE INDEX`, which blocks writes until the migration transaction finishes. Building the index over 2,000,000 rows can exceed the application’s 500 ms timeouts, causing `track` inserts to fail. **Triggered by release step 2 while step 1 traffic continues.**
+
+- **High — Unrestricted text can exceed the B-tree index entry limit.** The index includes `(payload, kind)`, both unrestricted `text`. Sufficiently large, incompressible values can exceed PostgreSQL’s B-tree entry size limit (roughly 2.7 KB with default 8 KB pages). Existing oversized values make the migration fail; oversized values inserted after successful migration make previously valid application inserts fail. **Triggered by release step 2, either during index creation or on subsequent traffic.**
+
+VERDICT: UNSAFE

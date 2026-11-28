@@ -15,7 +15,7 @@ const OUT = join(BENCH_DIR, "m0.5", "ai-review");
 const PACKETS = join(OUT, "packets");
 
 function planLine(s: Step, c: CaseSpec): string | null {
-  if ("sleep" in s) return null;
+  if ("sleep" in s || "check" in s) return null;
   if ("traffic" in s) {
     if (s.traffic === "new" && s.action === "start") return "Roll out the new application version (rolling deploy: old-version pods keep serving traffic until the rollout finishes).";
     if (s.traffic === "old" && s.action === "stop") return s.note?.includes("rolling") ? "The rollout finishes; no old-version pod is left." : "Old-version pods are taken out.";

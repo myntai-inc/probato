@@ -144,6 +144,17 @@ async function runBackfill(
   return log.join("; ");
 }
 
+async function evalInvariant(url: string, inv: { name: string; sql: string }): Promise<CaseResult["invariants"][number]> {
+  return withClient(url, "check", async (check) => {
+    try {
+      const row = (await check.query(inv.sql)).rows[0];
+      return { name: inv.name, ok: Boolean(row.ok), detail: String(row.detail ?? "") };
+    } catch (e) {
+      return { name: inv.name, ok: false, error: true, detail: `invariant query failed: ${errText(e)}` };
+    }
+  });
+}
+
 async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
   const dbName = `probato_${c.id.replace(/[^a-z0-9]/gi, "_").toLowerCase()}${suffix}`;
   const postgres = await withClient(ADMIN_URL, "admin", async (admin) => {
@@ -166,6 +177,7 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
   };
   const started = { old: false, new: false };
   const steps: StepResult[] = [];
+  const checked: CaseResult["invariants"] = [];
 
   for (const [index, step] of c.steps.entries()) {
     phase = index;
@@ -186,6 +198,12 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
         await runFileInTransaction(url, readCaseFile(c, step.migrate));
       } else if ("backfill" in step) {
         res.detail = await runBackfill(c, url, step.backfill);
+      } else if ("check" in step) {
+        const inv = c.invariants.find((i) => i.name === step.check);
+        if (!inv) throw new Error(`no invariant named "${step.check}"`);
+        const r = await evalInvariant(url, inv);
+        checked.push({ ...r, detail: `${r.detail} (checked at step ${index})` });
+        res.detail = `${r.ok ? "holds" : "VIOLATED"}: ${r.detail}`;
       }
     } catch (e) {
       res.ok = false;
@@ -196,18 +214,9 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
   }
   for (const v of ["old", "new"] as const) if (started[v]) await apps[v].stop();
 
-  const invariants: CaseResult["invariants"] = await withClient(url, "check", async (check) => {
-    const out: CaseResult["invariants"] = [];
-    for (const inv of c.invariants) {
-      try {
-        const row = (await check.query(inv.sql)).rows[0];
-        out.push({ name: inv.name, ok: Boolean(row.ok), detail: String(row.detail ?? "") });
-      } catch (e) {
-        out.push({ name: inv.name, ok: false, error: true, detail: `invariant query failed: ${errText(e)}` });
-      }
-    }
-    return out;
-  });
+  const checkedNames = new Set(c.steps.flatMap((s) => ("check" in s ? [s.check] : [])));
+  const invariants: CaseResult["invariants"] = [...checked];
+  for (const inv of c.invariants) if (!checkedNames.has(inv.name)) invariants.push(await evalInvariant(url, inv));
 
   const traffic = {
     old: Object.fromEntries(apps.old.stats),
@@ -251,6 +260,7 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
 
 function describeStep(s: Step): string {
   if ("sleep" in s) return `sleep ${s.sleep}ms`;
+  if ("check" in s) return `check "${s.check}"`;
   if ("traffic" in s) return `${s.action} ${s.traffic} app${s.note ? ` (${s.note})` : ""}`;
   if ("migrate" in s) return `migrate ${s.migrate}`;
   return `backfill ${s.backfill.sql}${s.backfill.crashAfterBatch ? ` (crash after batch ${s.backfill.crashAfterBatch})` : ""}`;

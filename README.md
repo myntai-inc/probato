@@ -22,15 +22,15 @@ docker compose up -d --wait db
 node src/cli.ts rehearse examples/lock-wait/plan.yaml examples/lock-wait/plan-fixed.yaml
 ```
 
-Each plan gets its own database on the server (`--database-url`, default `$DATABASE_URL` or the compose service on `localhost:55432`). Each plan also gets two reports, `probato-out/<name>.md` and `probato-out/<name>.json` (set the folder with `--out`). The command also accepts a bench case directory or `case.json`, so `node src/cli.ts rehearse bench/cases/*/` rehearses the bench.
+A directory argument uses its `plan.yaml`, or else a bench `case.json`. Each plan gets its own database on the server (`--database-url`, default `$DATABASE_URL` or the compose service on `localhost:55432`). Each plan also gets two reports, `probato-out/<name>.md` and `probato-out/<name>.json` (set the folder with `--out`). The command also accepts a bench case directory or `case.json`, so `node src/cli.ts rehearse bench/cases/*/` rehearses the bench.
 
 Exit codes:
 
 | Code | Meaning |
 |--:|:--|
 | 0 | Every claim got a verdict and no safety claim was refuted. |
-| 1 | A safety claim was refuted. |
-| 2 | A plan is invalid, a rehearsal stopped early, or a claim is inconclusive. |
+| 1 | A safety claim was refuted. This wins over 2 when both occur in one run. |
+| 2 | A plan is invalid, a rehearsal stopped early, a claim is inconclusive, or the CLI failed. |
 
 A reproduced hazard does not change the exit code. Checking that hazard was the reason you wrote it down.
 
@@ -51,7 +51,7 @@ Every report ends with **conditions not reproduced**. These are the real row cou
 A plan is a YAML file. Paths in it are relative to the plan file.
 
 ```yaml
-name: lock-wait                    # database and report name (default: file or directory name)
+name: lock-wait                    # database and report name: letters, digits, . _ - (default: file or directory name)
 title: Add a nullable column while a long report transaction is open
 schema: schema.sql                 # the schema before the migration
 seed: seed.sql                     # synthetic data (optional)
@@ -110,7 +110,7 @@ notReproduced:                     # optional: limits specific to this plan, add
   - The held transaction's duration is chosen, not measured.
 ```
 
-`afterStep` takes a step index or a step name. The window starts at that step and runs to the end of the rehearsal. A claim that names a missing invariant, migration or step makes the plan invalid. A typo is never reported as "not reproduced".
+`afterStep` takes a step index or a step name. The window starts at that step and runs to the end of the rehearsal. A claim that names a missing invariant, migration or step makes the plan invalid, and so does an unknown key anywhere in the plan. A typo is never reported as "not reproduced", and a misspelt option such as `lockTimeoutMS` never rehearses a different procedure without saying so. An invariant named by a `check` step is evaluated there and not again at the end; the evidence says which.
 
 Application queries go in a SQL file. Each query is introduced by `-- name:` and, if it takes parameters, `-- params:` with one generator per `$n`: `int:<min>:<max>`, `email`, `text`, or `pick:<a>,<b>,...`.
 

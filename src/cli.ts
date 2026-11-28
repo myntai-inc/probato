@@ -4,15 +4,16 @@
  *   node src/cli.ts rehearse <plan.yaml | case.json | case dir>... [--out DIR] [--database-url URL]
  *
  * Exit codes: 0 every claim got a verdict and no safety claim was refuted;
- * 1 a safety claim was refuted; 2 a plan was invalid, the rehearsal stopped
- * early, or a claim was inconclusive.
+ * 1 a safety claim was refuted (this wins over 2, because it is definite);
+ * 2 a plan was invalid, a rehearsal stopped early, a claim was inconclusive,
+ * or the CLI itself failed.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadPlan, PlanError, type Plan } from "./plan.ts";
 import { loadCasePlan } from "./legacy.ts";
-import { rehearse, DEFAULT_DATABASE_URL } from "./engine.ts";
+import { databaseName, rehearse, DEFAULT_DATABASE_URL } from "./engine.ts";
 import { markdownReport } from "./report.ts";
 import { VERDICT_TEXT } from "./claims.ts";
 
@@ -27,7 +28,10 @@ Options:
   -h, --help           show this help`;
 
 function loadAny(arg: string): Plan {
-  return /\.ya?ml$/i.test(arg) ? loadPlan(arg) : loadCasePlan(arg);
+  if (/\.ya?ml$/i.test(arg)) return loadPlan(arg);
+  // A directory: its plan.yaml if it has one, else a bench case.json.
+  if (existsSync(arg) && statSync(arg).isDirectory() && existsSync(join(arg, "plan.yaml"))) return loadPlan(join(arg, "plan.yaml"));
+  return loadCasePlan(arg);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -59,17 +63,19 @@ async function main(argv: string[]): Promise<number> {
     }
     throw e;
   }
-  const names = plans.map((p) => p.name);
-  const dup = names.find((n, i) => names.indexOf(n) !== i);
-  if (dup) {
-    console.error(`two plans share the name "${dup}"; set a distinct name: in one of them`);
+  // Compare database names: distinct plan names can map to the same database.
+  const dbs = plans.map((p) => databaseName(p));
+  const dup = dbs.findIndex((n, i) => dbs.indexOf(n) !== i);
+  if (dup >= 0) {
+    console.error(`plans "${plans[dbs.indexOf(dbs[dup]!)]!.name}" and "${plans[dup]!.name}" would share database ${dbs[dup]}; give one a distinct name:`);
     return 2;
   }
 
   const out = resolve(values.out!);
   mkdirSync(out, { recursive: true });
   const databaseUrl = values["database-url"] ?? process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
-  let code = 0;
+  let refuted = false;
+  let undecided = false;
   for (const plan of plans) {
     console.log(`\n=== ${plan.name}: ${plan.title}`);
     const r = await rehearse(plan, { databaseUrl, log: (l) => console.log(l) });
@@ -81,10 +87,16 @@ async function main(argv: string[]): Promise<number> {
       for (const x of c.checks) console.log(`      ${x.status}: ${x.evidence}`);
     }
     console.log(`  report: ${join(out, `${plan.name}.md`)}`);
-    if (r.error || r.claims.some((c) => c.verdict === "inconclusive")) code = Math.max(code, 2);
-    else if (r.claims.some((c) => c.verdict === "refuted")) code = Math.max(code, 1);
+    if (r.claims.some((c) => c.verdict === "refuted")) refuted = true;
+    if (r.error || r.claims.some((c) => c.verdict === "inconclusive")) undecided = true;
   }
-  return code;
+  return refuted ? 1 : undecided ? 2 : 0;
 }
 
-process.exitCode = await main(process.argv.slice(2));
+try {
+  process.exitCode = await main(process.argv.slice(2));
+} catch (e) {
+  // Never let a crash exit 1, which means "a safety claim was refuted".
+  console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
+  process.exitCode = 2;
+}

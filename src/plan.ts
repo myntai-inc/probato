@@ -95,6 +95,18 @@ export interface Plan {
 
 export class PlanError extends Error {}
 
+/** Plan names become part of a database name and of report file names. */
+const PLAN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
+
+const STEP_KEYS: Record<string, string[]> = {
+  traffic: ["traffic", "action", "note"],
+  sleep: ["sleep"],
+  check: ["check"],
+  migrate: ["migrate", "lockTimeoutMs", "statementTimeoutMs", "retries", "retryDelayMs"],
+  backfill: ["backfill"],
+  hold: ["hold"],
+};
+
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 const isNonNegInt = (x: unknown) => Number.isInteger(x) && (x as number) >= 0;
 
@@ -134,12 +146,33 @@ export function describeStep(s: Step): string {
  */
 export function validatePlan(p: Plan): void {
   const errs: string[] = [];
-  const fileExists = (rel: string, what: string) => {
-    if (!existsSync(join(p.dir, rel))) errs.push(`${what}: file not found: ${rel}`);
+  const fileExists = (rel: unknown, what: string) => {
+    if (typeof rel !== "string") errs.push(`${what}: must be a file path`);
+    else if (!existsSync(join(p.dir, rel))) errs.push(`${what}: file not found: ${rel}`);
   };
+  /** Unknown keys are errors: a misspelt option must not silently rehearse a different procedure. */
+  const onlyKeys = (o: Record<string, unknown>, allowed: string[], what: string) => {
+    const extra = Object.keys(o).filter((k) => !allowed.includes(k));
+    if (extra.length) errs.push(`${what}: unknown key(s) ${extra.join(", ")} (allowed: ${allowed.join(", ")})`);
+  };
+  if (!PLAN_NAME.test(p.name)) errs.push(`name "${p.name}" must match ${PLAN_NAME} (it names the database and the report files)`);
   fileExists(p.schema, "schema");
-  if (p.seed) fileExists(p.seed, "seed");
-  for (const [v, f] of Object.entries(p.queries)) if (f) fileExists(f, `queries.${v}`);
+  if (p.seed !== undefined) fileExists(p.seed, "seed");
+  if (!isObj(p.queries)) errs.push("queries must be a mapping with old and/or new");
+  else {
+    onlyKeys(p.queries, ["old", "new"], "queries");
+    for (const [v, f] of Object.entries(p.queries)) fileExists(f, `queries.${v}`);
+  }
+  if (!isObj(p.traffic)) errs.push("traffic must be a mapping");
+  else {
+    onlyKeys(p.traffic, Object.keys(DEFAULT_TRAFFIC), "traffic");
+    for (const [k, v] of Object.entries(p.traffic)) if (!isNonNegInt(v)) errs.push(`traffic.${k} must be a non-negative integer`);
+    if (!(p.traffic.workers >= 1)) errs.push("traffic.workers must be at least 1");
+  }
+  for (const k of ["steps", "invariants", "claims", "notReproduced"] as const) {
+    if (!Array.isArray(p[k])) errs.push(`${k} must be a list`);
+  }
+  if (errs.length) throw new PlanError(`invalid plan ${p.name}:\n  ${errs.join("\n  ")}`);
 
   const invNames = new Set<string>();
   for (const [i, inv] of p.invariants.entries()) {
@@ -147,6 +180,7 @@ export function validatePlan(p: Plan): void {
       errs.push(`invariants[${i}]: needs name and sql`);
       continue;
     }
+    onlyKeys(inv, ["name", "sql"], `invariants[${i}]`);
     if (invNames.has(inv.name)) errs.push(`invariants[${i}]: duplicate name "${inv.name}"`);
     invNames.add(inv.name);
   }
@@ -172,6 +206,7 @@ export function validatePlan(p: Plan): void {
       errs.push(`${at}: needs exactly one of traffic, sleep, check, migrate, backfill, hold (got ${kinds.join(", ") || "none"})`);
       continue;
     }
+    onlyKeys(s, ["name", ...STEP_KEYS[kinds[0]!]!], at);
     if ("traffic" in s) {
       if (s.traffic !== "old" && s.traffic !== "new") errs.push(`${at}: traffic must be old or new`);
       else if (!p.queries[s.traffic as Version]) errs.push(`${at}: traffic ${s.traffic} needs queries.${s.traffic}`);
@@ -194,6 +229,7 @@ export function validatePlan(p: Plan): void {
       if (!isObj(s.backfill) || typeof b.sql !== "string" || typeof b.boundSql !== "string" || !(Number.isInteger(b.batchSize) && b.batchSize > 0)) {
         errs.push(`${at}: backfill needs sql, boundSql and a positive batchSize`);
       } else {
+        onlyKeys(b, ["sql", "boundSql", "batchSize", "crashAfterBatch"], `${at}.backfill`);
         fileExists(b.sql, at);
         if (b.crashAfterBatch !== undefined && !(Number.isInteger(b.crashAfterBatch) && b.crashAfterBatch >= 1)) {
           errs.push(`${at}: crashAfterBatch must be an integer >= 1`);
@@ -203,7 +239,7 @@ export function validatePlan(p: Plan): void {
       const h: any = s.hold;
       if (!isObj(s.hold) || typeof h.sql !== "string" || !(Number.isInteger(h.ms) && (h.ms as number) > 0)) {
         errs.push(`${at}: hold needs sql and a positive ms`);
-      }
+      } else onlyKeys(h, ["sql", "ms"], `${at}.hold`);
     }
   }
 
@@ -226,6 +262,7 @@ export function validatePlan(p: Plan): void {
       errs.push(`${at}: not an object`);
       continue;
     }
+    onlyKeys(c, ["id", "kind", "source", "statement", "expect"], at);
     for (const k of ["id", "source", "statement"] as const) if (typeof c[k] !== "string" || !c[k]) errs.push(`${at}: needs ${k}`);
     if (typeof c.id === "string") {
       if (ids.has(c.id)) errs.push(`${at}: duplicate id "${c.id}"`);
@@ -256,6 +293,7 @@ export function validatePlan(p: Plan): void {
       } else if (key === "queryErrors") {
         if (!isObj(val)) errs.push(`${eat}: queryErrors needs version and afterStep`);
         else {
+          onlyKeys(val, ["version", "afterStep", "codes"], eat);
           versionTraffic(val.version, eat);
           stepRef(val.afterStep, eat);
           if (val.codes !== undefined && !(Array.isArray(val.codes) && val.codes.every((x) => typeof x === "string"))) {
@@ -265,12 +303,14 @@ export function validatePlan(p: Plan): void {
       } else if (key === "noQueryErrors") {
         if (!isObj(val)) errs.push(`${eat}: noQueryErrors needs version`);
         else {
+          onlyKeys(val, ["version", "afterStep"], eat);
           versionTraffic(val.version, eat);
           if (val.afterStep !== undefined) stepRef(val.afterStep, eat);
         }
       } else if (key === "allClean" && val !== true) errs.push(`${eat}: allClean must be true`);
     }
   }
+  for (const [i, n] of p.notReproduced.entries()) if (typeof n !== "string") errs.push(`notReproduced[${i}]: must be a string`);
   if (errs.length) throw new PlanError(`invalid plan ${p.name}:\n  ${errs.join("\n  ")}`);
 }
 
@@ -288,22 +328,26 @@ export function loadPlan(file: string): Plan {
   const unknown = Object.keys(doc).filter((k) => !known.includes(k));
   if (unknown.length) throw new PlanError(`${file}: unknown top-level keys: ${unknown.join(", ")}`);
   if (typeof doc.schema !== "string") throw new PlanError(`${file}: schema (a SQL file path) is required`);
-  if (!Array.isArray(doc.steps)) throw new PlanError(`${file}: steps must be a list`);
-  const queries = isObj(doc.queries) ? (doc.queries as Plan["queries"]) : {};
+  for (const k of ["name", "title"] as const) {
+    if (doc[k] !== undefined && typeof doc[k] !== "string") throw new PlanError(`${file}: ${k} must be a string`);
+  }
+  if (doc.traffic !== undefined && !isObj(doc.traffic)) throw new PlanError(`${file}: traffic must be a mapping`);
   const dir = dirname(path);
   const fallbackName = basename(path).replace(/\.ya?ml$/, "") === "plan" ? basename(dir) : basename(path).replace(/\.ya?ml$/, "");
+  // Present-but-wrong-typed fields are passed through as they are, so validatePlan rejects them
+  // instead of a default silently taking their place.
   const plan: Plan = {
-    name: typeof doc.name === "string" ? doc.name : fallbackName,
-    title: typeof doc.title === "string" ? doc.title : fallbackName,
+    name: (doc.name as string | undefined) ?? fallbackName,
+    title: (doc.title as string | undefined) ?? fallbackName,
     dir,
     schema: doc.schema,
-    seed: typeof doc.seed === "string" ? doc.seed : undefined,
-    queries,
-    traffic: { ...DEFAULT_TRAFFIC, ...(isObj(doc.traffic) ? (doc.traffic as Partial<TrafficOptions>) : {}) },
+    seed: doc.seed as string | undefined,
+    queries: (doc.queries ?? {}) as Plan["queries"],
+    traffic: { ...DEFAULT_TRAFFIC, ...((doc.traffic ?? {}) as Partial<TrafficOptions>) },
     steps: doc.steps as Step[],
-    invariants: Array.isArray(doc.invariants) ? (doc.invariants as Invariant[]) : [],
-    claims: Array.isArray(doc.claims) ? (doc.claims as Claim[]) : [],
-    notReproduced: Array.isArray(doc.notReproduced) ? doc.notReproduced.map(String) : [],
+    invariants: (doc.invariants ?? []) as Invariant[],
+    claims: (doc.claims ?? []) as Claim[],
+    notReproduced: (doc.notReproduced ?? []) as string[],
   };
   validatePlan(plan);
   return plan;

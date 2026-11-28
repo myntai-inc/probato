@@ -23,7 +23,7 @@ function plan(claims: Claim[], dir = fixtureDir()): Plan {
     dir,
     schema: "schema.sql",
     queries: { old: "q.sql" },
-    traffic: DEFAULT_TRAFFIC,
+    traffic: { ...DEFAULT_TRAFFIC },
     steps: [{ traffic: "old", action: "start" }, { name: "mig", migrate: "m/01.sql" }, { traffic: "old", action: "stop" }],
     invariants: [{ name: "inv", sql: "SELECT true AS ok" }],
     claims,
@@ -140,4 +140,28 @@ test("validation: a hold needs sql and a positive duration", () => {
   assert.throws(() => validatePlan(p), PlanError);
   p.steps[1] = { hold: { sql: "SELECT 1", ms: 100 } };
   validatePlan(p);
+});
+
+test("hazard: connection-level samples are not query errors", () => {
+  const p = plan([hazard([{ queryErrors: { version: "old", afterStep: 1 } }])]);
+  const r = result(p, { traffic: { old: { 0: stats(5, 0), 1: stats(5, 0, { "connection: terminating connection": 1 }) }, new: {} } });
+  assert.equal(judgeClaims(p, r)[0]!.verdict, "not-reproduced");
+});
+
+test("validation: unknown keys and wrong types are plan errors, not defaults", () => {
+  const bad: ((p: Plan) => void)[] = [
+    (p) => Object.assign(p.steps[1]!, { lockTimeoutMS: 100 }),
+    (p) => p.steps.splice(1, 0, { hold: { sql: "SELECT 1", ms: 10, mode: "x" } } as never),
+    (p) => Object.assign(p.traffic, { worker: 10 }),
+    (p) => Object.assign(p.traffic, { statementTimeoutMs: "500; DROP TABLE x" }),
+    (p) => Object.assign(p, { claims: { a: 1 } }),
+    (p) => Object.assign(p, { seed: ["a.sql"] }),
+    (p) => Object.assign(p, { name: "../escape" }),
+    (p) => Object.assign(p.invariants[0]!, { sqll: "x" }),
+  ];
+  for (const f of bad) {
+    const p = plan([]);
+    f(p);
+    assert.throws(() => validatePlan(p), PlanError, f.toString());
+  }
 });

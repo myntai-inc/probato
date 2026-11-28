@@ -47,6 +47,7 @@ function hazardFrom(c: CaseJson, id: string, source: string): Claim | undefined 
 /** Load a case.json (or a directory holding one) as a validated plan. */
 export function loadCasePlan(fileOrDir: string): Plan {
   const file = resolve(fileOrDir.endsWith(".json") ? fileOrDir : join(fileOrDir, "case.json"));
+  if (!existsSync(file)) throw new PlanError(`${fileOrDir}: no case.json found`);
   const dir = dirname(file);
   const c = readCase(file);
   const exists = (f: string) => existsSync(join(dir, f));
@@ -83,13 +84,16 @@ export function loadCasePlan(fileOrDir: string): Plan {
   if (c.variantOf) {
     const pairedFile = join(dir, "..", c.variantOf, "case.json");
     const paired = existsSync(pairedFile) ? hazardFrom(readCase(pairedFile), `hazard-from-${c.variantOf}`, `bench author (expected outcome of ${c.variantOf})`) : undefined;
-    if (paired) {
+    // A numeric afterStep indexes the paired case's steps, which need not line up with the
+    // variant's (01f adds a step), so such a hazard cannot be carried over.
+    const numericStep = paired?.kind === "hazard" && paired.expect.some((e) => "queryErrors" in e && typeof e.queryErrors.afterStep === "number");
+    if (paired && !numericStep) {
       const withPaired = { ...plan, claims: [...claims, paired] };
       try {
         validatePlan(withPaired);
         return withPaired;
       } catch {
-        // The paired hazard names a step or invariant this variant does not have
+        // The paired hazard names a migration or invariant this variant does not have
         // (03f drops the down migration); it cannot be checked here, so leave it out.
       }
     }

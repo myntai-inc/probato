@@ -4,6 +4,7 @@
  * transactions), evaluate invariants, then judge each claim.
  */
 import pg from "pg";
+import { relative } from "node:path";
 import { parseQueries } from "./queries.ts";
 import { AppTraffic, type PhaseStats, type TrafficOptions } from "./traffic.ts";
 import { describeStep, readPlanFile, type Plan, type Step, type Version } from "./plan.ts";
@@ -225,18 +226,30 @@ async function evalInvariant(url: string, inv: { name: string; sql: string }): P
   });
 }
 
+/** Server and extensions, recorded before the steps. Nothing here scans table data. */
 async function recordConditions(url: string, postgres: string, traffic: TrafficOptions): Promise<Conditions> {
   return withClient(url, "conditions", async (c) => {
+    const ext = await c.query("SELECT extname || ' ' || extversion AS e FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY 1");
+    return { postgres, tables: [], extensions: ext.rows.map((r) => String(r.e)), traffic };
+  });
+}
+
+/**
+ * Exact row counts, taken after the last step: counting right after the seed
+ * would scan every table first (setting hint bits, warming the cache) and
+ * change the timing of the steps being rehearsed.
+ */
+async function countRows(url: string): Promise<Conditions["tables"]> {
+  return withClient(url, "conditions", async (c) => {
     const rels = await c.query(
-      "SELECT format('%I.%I', n.nspname, cl.relname) AS name FROM pg_class cl JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE cl.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' AND NOT cl.relispartition ORDER BY 1",
+      "SELECT format('%I.%I', n.nspname, cl.relname) AS name FROM pg_class cl JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE cl.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' AND NOT cl.relispartition AND cl.relname <> 'probato_job_state' ORDER BY 1",
     );
     const tables: Conditions["tables"] = [];
     for (const r of rels.rows) {
       const n = await c.query(`SELECT count(*)::bigint AS n FROM ${r.name}`);
       tables.push({ name: String(r.name).replace(/^public\./, ""), rows: Number(n.rows[0].n) });
     }
-    const ext = await c.query("SELECT extname || ' ' || extversion AS e FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY 1");
-    return { postgres, tables, extensions: ext.rows.map((r) => String(r.e)), traffic };
+    return tables;
   });
 }
 
@@ -246,7 +259,8 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
   const database = databaseName(plan, opts.dbSuffix);
   const startedAt = new Date().toISOString();
   const result: RehearsalResult = {
-    plan: { name: plan.name, title: plan.title, dir: plan.dir },
+    // Relative, so a shared report does not carry the author's home directory.
+    plan: { name: plan.name, title: plan.title, dir: relative(process.cwd(), plan.dir) || "." },
     database,
     startedAt,
     finishedAt: startedAt,
@@ -328,6 +342,7 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
     running.clear();
     await Promise.all(holds);
     for (const inv of plan.invariants) if (!checked.has(inv.name)) result.invariants.push(await evalInvariant(url, inv));
+    result.conditions.tables = await countRows(url);
   } catch (e) {
     result.error = errText(e);
   } finally {

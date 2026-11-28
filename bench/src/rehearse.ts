@@ -100,6 +100,10 @@ export function printResult(r: CaseResult): void {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const cases = loadCases(process.argv[2]);
+  if (!cases.length) {
+    console.error(`no case.json found${process.argv[2] ? ` for prefix "${process.argv[2]}"` : ""} in the cases folder`);
+    process.exit(1);
+  }
   const databaseUrl = process.env.DATABASE_URL;
   const reports = join(OUT_DIR, "reports");
   mkdirSync(reports, { recursive: true });

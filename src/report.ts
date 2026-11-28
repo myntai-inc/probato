@@ -12,7 +12,7 @@ export function notReproduced(plan: Plan, r: RehearsalResult): string[] {
   const rows = c?.tables.length ? c.tables.map((t) => `${t.name} ${t.rows.toLocaleString("en-US")}`).join(", ") : "unknown";
   const t = plan.traffic;
   return [
-    `Real row counts and value distribution: the data is the synthetic seed (rows after seeding: ${rows}). Table and index sizes, bloat, skew, NULL rates and hot rows in production can change timings and outcomes.`,
+    `Real row counts and value distribution: the data is the synthetic seed (rows at the end of the rehearsal: ${rows}). Table and index sizes, bloat, skew, NULL rates and hot rows in production can change timings and outcomes.`,
     `Real traffic shape: each app version is ${t.workers} connection(s) looping over its listed queries with ${t.pauseMs}ms pauses (statement_timeout ${t.statementTimeoutMs}ms, lock_timeout ${t.lockTimeoutMs}ms). Production request rates, query mix, peaks, long requests and background jobs are not reproduced.`,
     "Replicas: there is no streaming or logical replica, so replication lag, replica query conflicts and WAL volume are not measured.",
     `Extensions: only those the schema creates are installed (${c?.extensions.length ? c.extensions.join(", ") : "none"}). Production extensions, triggers added outside the schema file, and audit or logging hooks are absent.`,

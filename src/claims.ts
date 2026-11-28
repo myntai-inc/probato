@@ -73,6 +73,9 @@ function invariantResults(r: RehearsalResult, name: string) {
   return r.invariants.filter((i) => i.name === name);
 }
 
+/** "at step 3" or "at the end": an invariant checked by a `check` step is not evaluated again at the end. */
+const when = (i: { atStep?: number }) => (i.atStep !== undefined ? `at step ${i.atStep}` : "at the end");
+
 function judgeFailure(plan: Plan, r: RehearsalResult, e: FailureExpectation): CheckResult {
   if ("migrationFailed" in e) {
     const runs = migrationSteps(r, e.migrationFailed);
@@ -87,15 +90,16 @@ function judgeFailure(plan: Plan, r: RehearsalResult, e: FailureExpectation): Ch
     const err = res.find((i) => i.error);
     if (err) return { check: e, status: "inconclusive", evidence: `"${e.invariantFailed}": ${err.detail}` };
     const bad = res.find((i) => !i.ok);
-    if (bad) return { check: e, status: "observed", evidence: `"${e.invariantFailed}" violated: ${bad.detail}` };
+    if (bad) return { check: e, status: "observed", evidence: `"${e.invariantFailed}" violated ${when(bad)}: ${bad.detail}` };
     if (!res.length) return { check: e, status: "inconclusive", evidence: `"${e.invariantFailed}" was never evaluated` };
-    return { check: e, status: "not-observed", evidence: `"${e.invariantFailed}" holds: ${res.map((i) => i.detail).join("; ")}` };
+    return { check: e, status: "not-observed", evidence: `"${e.invariantFailed}" holds: ${res.map((i) => `${i.detail} (${when(i)})`).join("; ")}` };
   }
   const { version, codes } = e.queryErrors;
   const from = stepIndex(plan, e.queryErrors.afterStep);
   const w = windowStats(r, version, from);
-  const match = (k: string) => !codes || codes.some((code) => k.includes(`: ${code} `));
-  const matching = Object.entries(w.samples).filter(([k]) => match(k)).reduce((a, [, n]) => a + n, 0);
+  // Connection-level samples ("connection: ...") are not query errors and are not counted in `errors`.
+  const match = (k: string) => !k.startsWith("connection: ") && (!codes || codes.some((code) => k.includes(`: ${code} `)));
+  const matching = codes ? Object.entries(w.samples).filter(([k]) => match(k)).reduce((a, [, n]) => a + n, 0) : w.errors;
   const codeText = codes ? ` with ${codes.join("/")}` : "";
   // Errors must appear only from the step on: a noisy baseline means the queries themselves are broken.
   if (w.errorsBefore > 0) {
@@ -123,11 +127,11 @@ function judgeSafety(plan: Plan, r: RehearsalResult, c: SafetyCondition): CheckR
   if ("invariantHolds" in c) {
     const res = invariantResults(r, c.invariantHolds);
     const bad = res.find((i) => !i.ok && !i.error);
-    if (bad) return { check: c, status: "violated", evidence: `"${c.invariantHolds}" violated: ${bad.detail}` };
+    if (bad) return { check: c, status: "violated", evidence: `"${c.invariantHolds}" violated ${when(bad)}: ${bad.detail}` };
     const err = res.find((i) => i.error);
     if (err) return { check: c, status: "inconclusive", evidence: `"${c.invariantHolds}": ${err.detail}` };
     if (!res.length) return { check: c, status: "inconclusive", evidence: `"${c.invariantHolds}" was never evaluated` };
-    return { check: c, status: "holds", evidence: `"${c.invariantHolds}" holds: ${res.map((i) => i.detail).join("; ")}` };
+    return { check: c, status: "holds", evidence: `"${c.invariantHolds}" holds: ${res.map((i) => `${i.detail} (${when(i)})`).join("; ")}` };
   }
   if ("noQueryErrors" in c) {
     const { version } = c.noQueryErrors;

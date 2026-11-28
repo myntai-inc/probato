@@ -1,0 +1,72 @@
+{
+  "title": "Fixed variant of 01: backfill again after the old version stops, then contract",
+  "scenario": 1,
+  "origin": "self-authored",
+  "lintClean": true,
+  "story": "Same migrations and queries as 01. The only change is the order: the contract runs in a later release, after the rolling deploy has finished and the backfill has run once more. Nothing old is left writing NULLs, so VALIDATE passes.",
+  "mechanism": "old-version writes during the expand/contract overlap leave NULLs that the contract step rejects",
+  "relevantRules": {
+    "squawk": [
+      "ban-new-write-restriction"
+    ],
+    "pgfence": []
+  },
+  "steps": [
+    {
+      "traffic": "old",
+      "action": "start"
+    },
+    {
+      "sleep": 300
+    },
+    {
+      "migrate": "migrations/01_expand.up.sql"
+    },
+    {
+      "traffic": "new",
+      "action": "start"
+    },
+    {
+      "backfill": {
+        "sql": "backfill.sql",
+        "boundSql": "SELECT coalesce(max(id), 0) AS bound FROM users",
+        "batchSize": 10000
+      }
+    },
+    {
+      "sleep": 1000
+    },
+    {
+      "traffic": "old",
+      "action": "stop",
+      "note": "rolling deploy finished"
+    },
+    {
+      "backfill": {
+        "sql": "backfill.sql",
+        "boundSql": "SELECT coalesce(max(id), 0) AS bound FROM users",
+        "batchSize": 10000
+      }
+    },
+    {
+      "migrate": "migrations/02_contract_check.up.sql"
+    },
+    {
+      "migrate": "migrations/03_contract_validate.up.sql"
+    },
+    {
+      "traffic": "new",
+      "action": "stop"
+    }
+  ],
+  "invariants": [
+    {
+      "name": "no NULL email_normalized",
+      "sql": "SELECT count(*) = 0 AS ok, count(*) || ' rows with NULL email_normalized' AS detail FROM users WHERE email_normalized IS NULL"
+    }
+  ],
+  "expectBroken": [],
+  "relevantRulesNote": "ban-new-write-restriction (opt-in in Squawk 2.74.0) was added after the first scoring run, once we found it: it warns that a new constraint can reject writes from existing clients, which is this case's hazard seen from the old version's side.",
+  "variantOf": "01-expand-old-writer",
+  "expectClean": true
+}

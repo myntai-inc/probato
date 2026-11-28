@@ -38,6 +38,9 @@ export interface CaseSpec {
   invariants: { name: string; sql: string }[];
   expectBroken: Expectation[];
   relevantRulesNote?: string;
+  /** A fixed variant: the rehearsal should pass (no failed step, no app error, invariants hold). */
+  expectClean?: boolean;
+  variantOf?: string;
   control?: { description: string; dropCrash: boolean };
 }
 

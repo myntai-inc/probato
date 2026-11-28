@@ -138,6 +138,9 @@ function pgfenceTrace(c: CaseSpec): ToolScore {
 
 function rehearsalSummary(r: CaseResult | undefined): string {
   if (!r) return "not run";
+  if (r.expectClean && !r.error) {
+    return r.clean ? "**passes**: no failed step, no app query error, invariants hold" : `**does not pass**: ${r.steps.filter((s) => !s.ok).map((s) => s.error).join("; ") || r.invariants.filter((i) => !i.ok).map((i) => i.detail).join("; ") || "app query errors"}`;
+  }
   const failed = r.steps.filter((s) => !s.ok).map((s) => `${"migrate" in s.step ? s.step.migrate.split("/").pop() : "step"} failed`);
   const inv = r.invariants.filter((i) => !i.ok).map((i) => i.detail);
   if (r.error) return `rehearsal crashed: ${r.error}`;
@@ -221,11 +224,13 @@ md.push("Squawk runs with `--pg-version 17.0 --assume-in-transaction` (the rehea
 md.push("| Case | Kind | Rehearsal (old/new overlap, interrupted backfill, rollback) | Squawk (default rules) | Squawk (all rules) | pgfence analyze | pgfence trace |");
 md.push("|:--|:--|:--|:--|:--|:--|:--|");
 for (const { c, r, sq, sqAll, st, tr } of rows) {
-  md.push(`| \`${c.id}\` | ${c.scenario ? `scenario ${c.scenario}` : "control"} | ${rehearsalSummary(r)} | ${cell(sq)} | ${cell(sqAll)} | ${cell(st)} | ${cell(tr)} |`);
+  const kind = c.expectClean ? `fixed variant of ${c.scenario ? `scenario ${c.scenario}` : c.variantOf}` : c.scenario ? `scenario ${c.scenario}` : "control";
+  md.push(`| \`${c.id}\` | ${kind} | ${rehearsalSummary(r)} | ${cell(sq)} | ${cell(sqAll)} | ${cell(st)} | ${cell(tr)} |`);
 }
 md.push("");
-const scen = rows.filter((x) => x.c.scenario);
-const control = rows.filter((x) => !x.c.scenario);
+const scen = rows.filter((x) => x.c.scenario && !x.c.expectClean);
+const control = rows.filter((x) => !x.c.scenario && !x.c.expectClean);
+const fixed = rows.filter((x) => x.c.expectClean);
 type Key = "sq" | "sqAll" | "st" | "tr";
 const dist = (xs: typeof rows, k: Key) => {
   const n: Record<string, number> = {};
@@ -235,8 +240,30 @@ const dist = (xs: typeof rows, k: Key) => {
 const tools: [Key, string][] = [["sq", "Squawk (default rules)"], ["sqAll", "Squawk (all rules)"], ["st", "pgfence analyze"], ["tr", "pgfence trace"]];
 md.push("## Summary", "");
 md.push(`- Scenarios 1-3 (${scen.length}): the rehearsal broke ${scen.filter((x) => x.r?.broken).length}/${scen.length}. ${tools.map(([k, n]) => `${n}: ${dist(scen, k)}`).join(". ")}.`);
+if (fixed.length) {
+  md.push(`- Fixed variants (${fixed.length}): the rehearsal passed ${fixed.filter((x) => x.r?.clean).length}/${fixed.length}. ${tools.map(([k, n]) => `${n}: ${dist(fixed, k)}`).join(". ")}.`);
+}
 md.push(`- Control cases (${control.length}): the rehearsal broke ${control.filter((x) => x.r?.broken).length}/${control.length}. ${tools.map(([k, n]) => `${n}: ${dist(control, k)}`).join(". ")}.`);
 md.push("");
+if (fixed.length) {
+  md.push("## Broken vs fixed: can each tool tell them apart?", "");
+  md.push("Each fixed variant keeps the broken case's tables, data and traffic and changes only the procedure. A tool tells the pair apart only if its findings differ. Rule IDs below are the flagged ones (Squawk warnings, pgfence MEDIUM+ and policy).", "");
+  md.push("| Pair | Rehearsal | Squawk (default) | Squawk (all rules) | pgfence analyze | pgfence trace |");
+  md.push("|:--|:--|:--|:--|:--|:--|");
+  const ids = (t: ToolScore) => [...new Set(t.findings.filter(isFlagged).map((f) => f.rule))].sort();
+  for (const f of fixed) {
+    const b = rows.find((x) => x.c.id === f.c.variantOf);
+    if (!b) continue;
+    const cmp = (k: Key) => {
+      const x = ids(b[k]), y = ids(f[k]);
+      const same = x.join(",") === y.join(",");
+      return `${same ? "same" : "**differs**"}: ${x.length ? x.map((r) => `\`${r}\``).join(", ") : "none"} → ${y.length ? y.map((r) => `\`${r}\``).join(", ") : "none"}`;
+    };
+    const reh = `${b.r?.broken ? "breaks" : "?"} → ${f.r?.clean ? "passes" : "?"}`;
+    md.push(`| \`${b.c.id}\` → \`${f.c.id}\` | ${reh} | ${cmp("sq")} | ${cmp("sqAll")} | ${cmp("st")} | ${cmp("tr")} |`);
+  }
+  md.push("");
+}
 md.push("## Reading these results", "");
 md.push("- Squawk and pgfence check each statement for lock and compatibility hazards. Neither claims to model application versions, job interruptions or rollbacks, so `silent` on the lint-clean scenarios is the expected scope boundary of those tools, not a bug in them.");
 md.push("- All five cases are self-authored for this bench (no private incident data). The `relevantRules` lists were committed before the first scoring run, but the author saw tool output while writing the cases. One list was changed after that run, in the tools' favor: Squawk's opt-in `ban-new-write-restriction` was added to scenario 1 once we found it. The raw findings below let you apply your own mapping.");

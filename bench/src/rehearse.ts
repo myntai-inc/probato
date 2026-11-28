@@ -34,6 +34,9 @@ export interface CaseResult {
   invariants: { name: string; ok: boolean; detail: string; error?: boolean }[];
   expectations: { expectation: unknown; observed: boolean }[];
   broken: boolean;
+  /** For expectClean variants: every step ok, no app query error, every invariant holds. */
+  clean: boolean;
+  expectClean: boolean;
   postgres: string;
   finishedAt: string;
   error?: string;
@@ -236,6 +239,11 @@ async function rehearse(c: CaseSpec, suffix = ""): Promise<CaseResult> {
     invariants,
     expectations,
     broken: expectations.length > 0 && expectations.every((x) => x.observed) && !invariants.some((i) => i.error),
+    clean:
+      steps.every((s) => s.ok) &&
+      invariants.every((i) => i.ok) &&
+      (["old", "new"] as const).every((v) => [...apps[v].stats.values()].every((s) => s.errors === 0)),
+    expectClean: Boolean(c.expectClean),
     postgres,
     finishedAt: new Date().toISOString(),
   };
@@ -246,6 +254,13 @@ function describeStep(s: Step): string {
   if ("traffic" in s) return `${s.action} ${s.traffic} app${s.note ? ` (${s.note})` : ""}`;
   if ("migrate" in s) return `migrate ${s.migrate}`;
   return `backfill ${s.backfill.sql}${s.backfill.crashAfterBatch ? ` (crash after batch ${s.backfill.crashAfterBatch})` : ""}`;
+}
+
+export const asExpected = (r: CaseResult) => (r.expectClean ? r.clean : r.broken);
+
+export function outcome(r: CaseResult): string {
+  if (r.expectClean) return r.clean ? "PASSED (fixed variant, as expected)" : "DID NOT PASS (fixed variant expected to pass)";
+  return r.broken ? "BROKEN (all expected failures observed)" : "NOT BROKEN as expected";
 }
 
 export function printResult(r: CaseResult): void {
@@ -263,7 +278,7 @@ export function printResult(r: CaseResult): void {
   }
   for (const i of r.invariants) console.log(`  invariant "${i.name}": ${i.ok ? "holds" : "VIOLATED"} - ${i.detail}`);
   for (const i of r.control?.invariants ?? []) console.log(`  control (${r.control!.description}): "${i.name}": ${i.ok ? "holds" : "VIOLATED"} - ${i.detail}`);
-  console.log(`  => ${r.broken ? "BROKEN (all expected failures observed)" : "NOT BROKEN as expected"}`);
+  console.log(`  => ${outcome(r)}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -283,7 +298,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } catch (e) {
       r = {
         id: c.id, title: c.title, steps: [], traffic: { old: {}, new: {} }, invariants: [], expectations: [],
-        broken: false, postgres: "?", finishedAt: new Date().toISOString(), error: errText(e),
+        broken: false, clean: false, expectClean: Boolean(c.expectClean), postgres: "?", finishedAt: new Date().toISOString(), error: errText(e),
       };
       console.error(`\n=== ${c.id}: rehearsal crashed: ${r.error}`);
     }
@@ -292,6 +307,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   mkdirSync(OUT_DIR, { recursive: true });
   writeFileSync(join(OUT_DIR, "rehearsal.json"), JSON.stringify(results, null, 2));
-  console.log(`\n${results.filter((r) => r.broken).length}/${results.length} cases broke as expected`);
-  process.exitCode = results.every((r) => r.broken) ? 0 : 1;
+  const bad = results.filter((r) => !r.expectClean);
+  const fixed = results.filter((r) => r.expectClean);
+  console.log(`\n${bad.filter((r) => r.broken).length}/${bad.length} cases broke as expected; ${fixed.filter((r) => r.clean).length}/${fixed.length} fixed variants passed`);
+  process.exitCode = results.every(asExpected) ? 0 : 1;
 }

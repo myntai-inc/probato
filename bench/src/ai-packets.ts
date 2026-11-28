@@ -1,0 +1,77 @@
+/**
+ * Build blind review packets for the generic-AI-review comparison (M0.5).
+ * Each case becomes bench/m0.5/ai-review/packets/<letter>/ with the SQL a
+ * reviewer would see in a pull request and a release plan written from the
+ * case's steps. Case ids, stories, invariants and expectations are left out.
+ * The letter-to-case key goes to bench/m0.5/ai-review/key.json.
+ *
+ * Usage: node bench/src/ai-packets.ts
+ */
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { BENCH_DIR, loadCases, readCaseFile, type CaseSpec, type Step } from "./cases.ts";
+
+const OUT = join(BENCH_DIR, "m0.5", "ai-review");
+const PACKETS = join(OUT, "packets");
+
+function planLine(s: Step, c: CaseSpec): string | null {
+  if ("sleep" in s) return null;
+  if ("traffic" in s) {
+    if (s.traffic === "new" && s.action === "start") return "Roll out the new application version (rolling deploy: old-version pods keep serving traffic until the rollout finishes).";
+    if (s.traffic === "old" && s.action === "stop") return s.note?.includes("rolling") ? "The rollout finishes; no old-version pod is left." : "Old-version pods are taken out.";
+    if (s.traffic === "new" && s.action === "stop") return s.note?.includes("rollback") ? "Roll back: take the new version out; the old version keeps serving." : "New-version pods are taken out.";
+    if (s.traffic === "old" && s.action === "start") return "The old application version is serving traffic (queries.old.sql).";
+    return null;
+  }
+  if ("migrate" in s) return `Run migration \`${basename(s.migrate)}\` (one transaction per file).`;
+  const b = s.backfill;
+  return `Run the backfill job: \`${basename(b.sql)}\` in batches of ${b.batchSize} ids, from 0 up to the bound read at job start (\`${b.boundSql}\`). After each batch commits, the job saves its checkpoint (last processed id) in a separate statement. If the worker dies, a new worker resumes from the saved checkpoint.`;
+}
+
+function packet(c: CaseSpec, dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  const files = ["schema.sql", "queries.old.sql", "queries.new.sql"];
+  const migs = c.steps.flatMap((s) => ("migrate" in s ? [s.migrate] : []));
+  const bfs = c.steps.flatMap((s) => ("backfill" in s ? [s.backfill.sql] : []));
+  for (const f of [...files, ...new Set([...migs, ...bfs])]) {
+    if (existsSync(join(c.dir, f))) copyFileSync(join(c.dir, f), join(dir, basename(f)));
+  }
+  // Trailing "stop" steps only end the rehearsal; they are not part of a release plan.
+  let last = c.steps.length;
+  while (last > 0 && ("sleep" in c.steps[last - 1]! || ("traffic" in c.steps[last - 1]! && (c.steps[last - 1] as { action: string; note?: string }).action === "stop" && !(c.steps[last - 1] as { note?: string }).note?.includes("rollback")))) last--;
+  const plan = c.steps.slice(0, last).map((s) => planLine(s, c)).filter((x): x is string => Boolean(x));
+  const rows = readCaseFile(c, "seed.sql").match(/generate_series\(1, (\d+)\)/g)?.map((m) => m.match(/\d+\)$/)![0].slice(0, -1)) ?? [];
+  writeFileSync(
+    join(dir, "CHANGE.md"),
+    [
+      "# Database change under review",
+      "",
+      "PostgreSQL 17. Files in this folder:",
+      "- `schema.sql`: schema before the change",
+      "- migration files (`*.up.sql`, `*.down.sql`) and, if present, the backfill batch SQL (`$1` = last processed id, `$2` = batch upper bound)",
+      "- `queries.old.sql` / `queries.new.sql`: the queries the old and the new application version send",
+      "",
+      `Data size: ${rows.length ? rows.map((n) => Number(n).toLocaleString("en-US")).join(" / ") + " rows in the main tables" : "see schema"}. The application uses a 500 ms statement_timeout and lock_timeout.`,
+      "",
+      "## Release plan, in order",
+      "",
+      ...plan.map((p, i) => `${i + 1}. ${p}`),
+      "",
+    ].join("\n"),
+  );
+}
+
+// Fixed order so the key is reproducible; letters do not follow case order.
+const LETTERS = ["K", "D", "R", "A", "T", "M", "F", "W"];
+const cases = loadCases();
+if (cases.length > LETTERS.length) throw new Error("add more letters");
+const order = [3, 6, 0, 5, 2, 7, 1, 4]; // case index -> letter index
+rmSync(PACKETS, { recursive: true, force: true });
+const key: Record<string, string> = {};
+cases.forEach((c, i) => {
+  const letter = LETTERS[order[i]!]!;
+  key[letter] = c.id;
+  packet(c, join(PACKETS, letter));
+});
+writeFileSync(join(OUT, "key.json"), JSON.stringify(key, null, 2) + "\n");
+console.log(key);

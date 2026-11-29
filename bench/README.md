@@ -84,7 +84,8 @@ read as a plan whose claims come from its expected outcome (`src/legacy.ts`):
 
 - `expectBroken` becomes a hazard claim. The case counts as broken only if every
   entry is observed: a named migration fails, a named invariant is violated, or
-  an app version gets query errors after a given step.
+  an app version gets query errors after a given step. No other step may fail;
+  if one does, the claim is inconclusive and the case does not count as broken.
 - `expectClean` becomes a safety claim (`allClean`). A fixed variant also carries
   its paired case's hazard claim when that claim's references exist in the
   variant (01f and 02f; 03f has no down migration). That hazard should come back

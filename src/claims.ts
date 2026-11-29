@@ -139,6 +139,10 @@ function judgeSafety(plan: Plan, r: RehearsalResult, c: SafetyCondition): CheckR
     const from = c.noQueryErrors.afterStep === undefined ? 0 : stepIndex(plan, c.noQueryErrors.afterStep);
     const w = windowStats(r, version, from);
     const where = from === 0 ? "during the rehearsal" : `from ${stepLabel(plan, from)} on`;
+    // As for hazards: errors before the window mean the queries were already broken, so the window says nothing.
+    if (w.errorsBefore > 0) {
+      return { check: c, status: "inconclusive", evidence: `${version} app already had ${w.errorsBefore} query errors before ${stepLabel(plan, from)}` };
+    }
     if (w.errors > 0) return { check: c, status: "violated", evidence: `${version} app: ${w.errors} query errors ${where} (${w.ok} ok). ${topSamples(w.samples)}` };
     // Zero errors from zero queries proves nothing.
     if (w.ok === 0) return { check: c, status: "inconclusive", evidence: `${version} app ran no queries ${where}` };

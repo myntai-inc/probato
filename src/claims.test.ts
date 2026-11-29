@@ -101,6 +101,14 @@ test("hazard: SQLSTATE filter applies to the errors in the window", () => {
   assert.equal(judgeClaims(p, match)[0]!.verdict, "reproduced");
 });
 
+test("safety: query errors before the window make noQueryErrors inconclusive, not refuted or held", () => {
+  const p = plan([safety([{ noQueryErrors: { version: "old", afterStep: "mig" } }])]);
+  const noisy = result(p, { traffic: { old: { 0: stats(5, 2, { "q: 42703 no column": 2 }), 1: stats(5, 4, { "q: 42703 no column": 4 }) }, new: {} } });
+  assert.equal(judgeClaims(p, noisy)[0]!.verdict, "inconclusive");
+  const recovered = result(p, { traffic: { old: { 0: stats(5, 2, { "q: 42703 no column": 2 }), 1: stats(5, 0) }, new: {} } });
+  assert.equal(judgeClaims(p, recovered)[0]!.verdict, "inconclusive");
+});
+
 test("safety: no query errors from zero queries is inconclusive, not held", () => {
   const p = plan([safety([{ noQueryErrors: { version: "old", afterStep: "mig" } }])]);
   const r = result(p, { traffic: { old: { 0: stats(10, 0) }, new: {} } });

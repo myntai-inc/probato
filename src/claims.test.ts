@@ -62,6 +62,17 @@ test("hazard: every expected failure observed -> reproduced", () => {
   assert.equal(judgeClaims(p, r)[0]!.verdict, "reproduced");
 });
 
+test("hazard: a failed step the claim does not name makes it inconclusive, never reproduced", () => {
+  const p = plan([hazard([{ invariantFailed: "inv" }])]);
+  const r = result(p, {
+    steps: p.steps.map((step, index) => ({ index, step, ok: index !== 1, ms: 1, error: index === 1 ? "42601 syntax error" : undefined })),
+    invariants: [{ name: "inv", ok: false, detail: "3 bad rows" }],
+  });
+  const [c] = judgeClaims(p, r);
+  assert.equal(c!.verdict, "inconclusive");
+  assert.match(c!.checks[0]!.evidence, /step 1 .* failed, which this claim does not name: 42601/);
+});
+
 test("hazard: one of two observed -> not reproduced", () => {
   const p = plan([hazard([{ migrationFailed: "m/01.sql" }, { invariantFailed: "inv" }])]);
   const r = result(p, { invariants: [{ name: "inv", ok: false, detail: "3 bad rows" }] });

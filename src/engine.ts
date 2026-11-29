@@ -13,6 +13,11 @@ import { notReproduced } from "./report.ts";
 
 export const DEFAULT_DATABASE_URL = "postgres://postgres:probato@localhost:55432/postgres";
 
+interface HoldFailure {
+  error: string;
+  code?: string;
+}
+
 export interface StepResult {
   index: number;
   step: Step;
@@ -191,9 +196,10 @@ async function runBackfill(plan: Plan, url: string, b: Extract<Step, { backfill:
  * Open a transaction, run the hold's SQL, and keep the transaction open for
  * `ms` in the background. Resolves once the SQL has run, with the relation
  * locks the transaction holds; the returned promise `released` settles when
- * it commits.
+ * it commits, with the error if the COMMIT failed (a deferred constraint, or
+ * a connection lost during the hold), so the step can be marked as failed.
  */
-async function startHold(url: string, h: { sql: string; ms: number }): Promise<{ detail: string; released: Promise<void> }> {
+async function startHold(url: string, h: { sql: string; ms: number }): Promise<{ detail: string; released: Promise<HoldFailure | undefined> }> {
   const c = await connect(url, "hold");
   try {
     await c.query("BEGIN");
@@ -204,8 +210,14 @@ async function startHold(url: string, h: { sql: string; ms: number }): Promise<{
     const held = locks.rows.map((r) => `${r.rel} ${r.mode}`).join(", ") || "no relation locks";
     const released = (async () => {
       await sleep(h.ms);
-      await c.query("COMMIT").catch(() => {});
+      let failure: HoldFailure | undefined;
+      try {
+        await c.query("COMMIT");
+      } catch (e) {
+        failure = { error: `the held transaction failed at COMMIT: ${errText(e)}`, code: (e as { code?: string }).code };
+      }
       await c.end().catch(() => {});
+      return failure;
     })();
     return { detail: `holding ${held} for ${h.ms}ms`, released };
   } catch (e) {
@@ -276,7 +288,7 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
   let phase = -1;
   const apps: Partial<Record<Version, AppTraffic>> = {};
   const running = new Set<Version>();
-  const holds: Promise<void>[] = [];
+  const holds: { res: StepResult; released: Promise<HoldFailure | undefined> }[] = [];
   try {
     const postgres = await withClient(adminUrl, "admin", async (admin) => {
       const v = (await admin.query("SHOW server_version")).rows[0].server_version as string;
@@ -320,7 +332,7 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
           res.detail = await runBackfill(plan, url, step.backfill);
         } else if ("hold" in step) {
           const h = await startHold(url, step.hold);
-          holds.push(h.released);
+          holds.push({ res, released: h.released });
           res.detail = h.detail;
         } else if ("check" in step) {
           const inv = plan.invariants.find((i) => i.name === step.check)!;
@@ -340,14 +352,21 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
     }
     for (const v of running) await apps[v]!.stop();
     running.clear();
-    await Promise.all(holds);
+    for (const { res, released } of holds) {
+      const failure = await released;
+      if (!failure) continue;
+      res.ok = false;
+      res.error = failure.error;
+      res.code = failure.code;
+      log(`  [${res.index}] ${describeStep(res.step)}: FAILED ${failure.error}`);
+    }
     for (const inv of plan.invariants) if (!checked.has(inv.name)) result.invariants.push(await evalInvariant(url, inv));
     result.conditions.tables = await countRows(url);
   } catch (e) {
     result.error = errText(e);
   } finally {
     for (const v of running) await apps[v]!.stop().catch(() => {});
-    await Promise.allSettled(holds);
+    await Promise.allSettled(holds.map((h) => h.released));
   }
 
   for (const v of ["old", "new"] as const) if (apps[v]) result.traffic[v] = Object.fromEntries(apps[v]!.stats);

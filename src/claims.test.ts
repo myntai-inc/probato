@@ -109,6 +109,16 @@ test("safety: query errors before the window make noQueryErrors inconclusive, no
   assert.equal(judgeClaims(p, recovered)[0]!.verdict, "inconclusive");
 });
 
+test("safety: a failed step the claim does not name makes it inconclusive, never held", () => {
+  const p = plan([safety([{ invariantHolds: "inv" }])]);
+  const failed = p.steps.map((step, index) => ({ index, step, ok: index !== 1, ms: 1, error: index === 1 ? "42601 syntax error" : undefined }));
+  const [c] = judgeClaims(p, result(p, { steps: failed }));
+  assert.equal(c!.verdict, "inconclusive");
+  assert.match(c!.checks[0]!.evidence, /failed, which this claim does not name: 42601/);
+  const violated = result(p, { steps: failed, invariants: [{ name: "inv", ok: false, detail: "3 bad rows" }] });
+  assert.equal(judgeClaims(p, violated)[0]!.verdict, "refuted");
+});
+
 test("safety: no query errors from zero queries is inconclusive, not held", () => {
   const p = plan([safety([{ noQueryErrors: { version: "old", afterStep: "mig" } }])]);
   const r = result(p, { traffic: { old: { 0: stats(10, 0) }, new: {} } });

@@ -42,7 +42,7 @@ A reproduced hazard does not change the exit code. Checking that hazard was the 
 | hazard | **Not reproduced under these conditions** | At least one expected failure was not observed. This is not proof of safety. |
 | safety | **Safety claim held under these conditions** | Every condition under `expect` held. |
 | safety | **Safety claim refuted** | At least one condition was violated. The report shows the evidence. |
-| either | **Inconclusive** | The rehearsal cannot decide. The rehearsal stopped early, an invariant query failed, an app version ran no queries in the window, or it already had errors before the window. A hazard claim is also inconclusive when a step it does not name failed (for example a backfill, or a held transaction whose COMMIT failed). |
+| either | **Inconclusive** | The rehearsal cannot decide. The rehearsal stopped early, an invariant query failed, an app version ran no queries in the window, or it already had errors before the window. A claim is also inconclusive when a step it does not name failed (for example a backfill, or a held transaction whose COMMIT failed), unless a safety claim's own condition was violated, which refutes it. |
 
 Every report ends with **conditions not reproduced**. These are the real row counts and distribution, the real traffic shape, replicas, extensions, connection pooling, host timing and other sessions, plus anything the plan adds. "Held" and "not reproduced" mean only that the claim held, or the failure did not appear, under the conditions that were rehearsed.
 

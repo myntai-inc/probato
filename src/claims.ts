@@ -9,8 +9,9 @@
  *   refuted         at least one condition was violated
  * Either kind is `inconclusive` when the rehearsal cannot decide: it crashed,
  * an invariant query failed, an app version ran no queries in the window, or
- * an app version already had errors before the window opened. A hazard claim
- * is also inconclusive when a step it does not name failed.
+ * an app version already had errors before the window opened. Either kind is
+ * also inconclusive when a step it does not name failed (a safety claim is
+ * still refuted if one of its conditions was violated).
  */
 import { describeStep, stepIndex, type Claim, type FailureExpectation, type Plan, type SafetyCondition, type Version } from "./plan.ts";
 import type { RehearsalResult } from "./engine.ts";
@@ -199,7 +200,15 @@ export function judgeClaims(plan: Plan, r: RehearsalResult): ClaimResult[] {
           : "inconclusive";
       return { ...base, verdict, checks };
     }
-    const checks = claim.expect.map((c) => judgeSafety(plan, r, c));
+    let checks = claim.expect.map((c) => judgeSafety(plan, r, c));
+    // Likewise, a step the claim does not name failed: the procedure that ran is not the
+    // one claimed safe. A violation still refutes; nothing can be "held".
+    const succeeded = new Set(claim.expect.flatMap((c) => ("migrationSucceeded" in c ? [c.migrationSucceeded] : [])));
+    const failedOther = r.steps.filter((s) => !s.ok && !("migrate" in s.step && succeeded.has(s.step.migrate)));
+    if (failedOther.length) {
+      const why = failedOther.map((s) => `${stepLabel(plan, s.index)} failed, which this claim does not name: ${s.error}`).join(" | ");
+      checks = checks.map((x) => (x.status === "holds" ? { ...x, status: "inconclusive" as const, evidence: `${x.evidence}; but ${why}` } : x));
+    }
     const verdict: Verdict = checks.some((x) => x.status === "violated")
       ? "refuted"
       : checks.some((x) => x.status === "inconclusive")

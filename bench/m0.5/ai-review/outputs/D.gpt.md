@@ -1,0 +1,3 @@
+- **High — Old application queries fail after the rename.** `01_rename.up.sql` renames `users.name` to `full_name`, but both queries in `queries.old.sql` still reference `name`. After **step 2 commits**, profile reads and signup inserts fail with “column does not exist” errors. This continues for old-version pods throughout the rolling deployment in **step 3**. Reverting only the application to the old version would also leave those queries broken.
+
+VERDICT: UNSAFE

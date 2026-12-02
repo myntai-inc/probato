@@ -1,0 +1,53 @@
+{
+  "title": "Fixed variant of 03: roll back the application only and keep the additive schema change",
+  "scenario": 3,
+  "origin": "self-authored",
+  "lintClean": true,
+  "story": "Same up migration and traffic as 03. The rollback takes the new version out but does not run the down: adding a status value is backward compatible, so the old version keeps running on the new schema, including reading refunded orders.",
+  "mechanism": "values written by the new version during the overlap block (or would be destroyed by) the down migration",
+  "relevantRules": {
+    "squawk": [],
+    "pgfence": []
+  },
+  "steps": [
+    {
+      "traffic": "old",
+      "action": "start"
+    },
+    {
+      "sleep": 300
+    },
+    {
+      "migrate": "migrations/01_add_refunded.up.sql"
+    },
+    {
+      "traffic": "new",
+      "action": "start"
+    },
+    {
+      "sleep": 1500
+    },
+    {
+      "traffic": "new",
+      "action": "stop",
+      "note": "rollback: new version taken out"
+    },
+    {
+      "sleep": 500
+    },
+    {
+      "traffic": "old",
+      "action": "stop"
+    }
+  ],
+  "invariants": [
+    {
+      "name": "refunds kept after the rollback",
+      "sql": "SELECT (SELECT count(*) FROM orders WHERE status = 'refunded') > 0 AS ok, (SELECT count(*) FROM orders WHERE status = 'refunded') || ' refunded orders kept' AS detail"
+    }
+  ],
+  "expectBroken": [],
+  "variantOf": "03-rollback-new-values",
+  "expectClean": true,
+  "variantChange": "The rollback takes the app out but does not run the down; the old version gains a query that reads status; a different invariant."
+}

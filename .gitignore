@@ -4,4 +4,6 @@ dist/
 .env.*
 *.log
 .DS_Store
-bench/out/
+bench/out/*
+!bench/out/.gitkeep
+probato-out/

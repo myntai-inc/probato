@@ -1,0 +1,6 @@
+outputs/**/*.log
+outputs/**/*.json
+outputs/*.log
+outputs/*.json
+outputs-sqlonly/*.log
+outputs-sqlonly/*.json

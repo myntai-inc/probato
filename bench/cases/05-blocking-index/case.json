@@ -1,0 +1,48 @@
+{
+  "title": "Non-concurrent index build blocks writes (control case, lock only)",
+  "scenario": null,
+  "origin": "self-authored; the classic pattern lock linters are written for",
+  "lintClean": false,
+  "story": "The migration builds an index without CONCURRENTLY on a 2M-row table. The application's writes wait on the SHARE lock and hit the application's statement_timeout.",
+  "mechanism": "SHARE lock held for the whole index build blocks INSERTs",
+  "relevantRules": {
+    "squawk": [
+      "require-concurrent-index-creation"
+    ],
+    "pgfence": [
+      "create-index-not-concurrent"
+    ]
+  },
+  "steps": [
+    {
+      "traffic": "old",
+      "action": "start"
+    },
+    {
+      "sleep": 300
+    },
+    {
+      "migrate": "migrations/01_add_index.up.sql"
+    },
+    {
+      "sleep": 300
+    },
+    {
+      "traffic": "old",
+      "action": "stop"
+    }
+  ],
+  "invariants": [],
+  "expectBroken": [
+    {
+      "queryErrors": {
+        "version": "old",
+        "afterStep": 2,
+        "codes": [
+          "57014",
+          "55P03"
+        ]
+      }
+    }
+  ]
+}

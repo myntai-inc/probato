@@ -1,0 +1,27 @@
+{
+  "title": "Rollback of a new status value after the new version used it",
+  "scenario": 3,
+  "origin": "self-authored",
+  "lintClean": true,
+  "story": "Release N adds the status 'refunded' to a lookup table, and the new version starts refunding orders. An unrelated bug forces a rollback to the old version. The down migration written alongside the up is its mirror image: delete the 'refunded' status. Orders the new version refunded during the overlap still reference it, so the down fails and the team cannot cleanly return to the old schema. Making the down pass would require rewriting those orders, which loses the refunds.",
+  "mechanism": "values written by the new version during the overlap block (or would be destroyed by) the down migration",
+  "relevantRules": { "squawk": [], "pgfence": [] },
+  "steps": [
+    { "traffic": "old", "action": "start" },
+    { "sleep": 300 },
+    { "migrate": "migrations/01_add_refunded.up.sql" },
+    { "traffic": "new", "action": "start" },
+    { "sleep": 1500 },
+    { "traffic": "new", "action": "stop", "note": "rollback: new version taken out" },
+    { "migrate": "migrations/01_add_refunded.down.sql" },
+    { "sleep": 500 },
+    { "traffic": "old", "action": "stop" }
+  ],
+  "invariants": [
+    { "name": "schema back to the old version", "sql": "SELECT NOT EXISTS (SELECT 1 FROM order_statuses WHERE code = 'refunded') AS ok, (SELECT count(*) FROM orders WHERE status = 'refunded') || ' orders still reference refunded' AS detail" }
+  ],
+  "expectBroken": [
+    { "migrationFailed": "migrations/01_add_refunded.down.sql" },
+    { "invariantFailed": "schema back to the old version" }
+  ]
+}

@@ -1,0 +1,5 @@
+- **Medium — New reads expose incomplete data (step 3).** `queries.new.sql` reads `email_normalized` directly, but step 2 initializes existing rows to NULL and backfilling starts only in step 4. New pods therefore return NULL instead of the normalized email for existing users until their rows are backfilled.
+
+- **High — Concurrent old-version signups escape the backfill and fail validation (steps 4–7).** Old pods still insert only `email` during step 4. Inserts above the backfill’s fixed starting bound are never processed; an insert whose ID was allocated earlier but commits after its batch can also be missed. These rows retain NULL after the old pods stop. Step 6’s `NOT VALID` constraint does not repair them, so step 7 fails validation. There is no final catch-up backfill after step 5.
+
+VERDICT: UNSAFE

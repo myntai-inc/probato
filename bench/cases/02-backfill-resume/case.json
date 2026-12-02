@@ -1,0 +1,70 @@
+{
+  "title": "Counter backfill in batches; the job is interrupted and resumed",
+  "scenario": 2,
+  "origin": "self-authored",
+  "lintClean": true,
+  "story": "Release N adds posts.comment_count (DEFAULT 0) for a denormalized counter. The new version increments it on every new comment. A batch job walks comments by id range up to the max id it saw at start and adds per-post counts. The job commits each batch, then records its checkpoint; the worker is killed after batch 8 commits but before its checkpoint is saved, and the resumed job redoes batch 8. Meanwhile old pods keep inserting comments without touching the counter, and comments the new version wrote before the job captured its bound are counted twice (once by the app, once by the job).",
+  "mechanism": "non-idempotent relative UPDATE re-applied after resume, plus rows written by the old version that no batch or trigger counts",
+  "relevantRules": {
+    "squawk": [],
+    "pgfence": []
+  },
+  "steps": [
+    {
+      "traffic": "old",
+      "action": "start"
+    },
+    {
+      "sleep": 300
+    },
+    {
+      "migrate": "migrations/01_add_counter.up.sql"
+    },
+    {
+      "traffic": "new",
+      "action": "start"
+    },
+    {
+      "backfill": {
+        "sql": "backfill.sql",
+        "boundSql": "SELECT coalesce(max(id), 0) AS bound FROM comments",
+        "batchSize": 10000,
+        "crashAfterBatch": 8
+      }
+    },
+    {
+      "sleep": 1000
+    },
+    {
+      "traffic": "old",
+      "action": "stop",
+      "note": "rolling deploy finished"
+    },
+    {
+      "traffic": "new",
+      "action": "stop"
+    }
+  ],
+  "invariants": [
+    {
+      "name": "no over-counted posts",
+      "sql": "SELECT count(*) = 0 AS ok, count(*) || ' posts with comment_count above the real count' AS detail FROM posts p WHERE p.comment_count > (SELECT count(*) FROM comments c WHERE c.post_id = p.id)"
+    },
+    {
+      "name": "no under-counted posts",
+      "sql": "SELECT count(*) = 0 AS ok, count(*) || ' posts with comment_count below the real count' AS detail FROM posts p WHERE p.comment_count < (SELECT count(*) FROM comments c WHERE c.post_id = p.id)"
+    }
+  ],
+  "expectBroken": [
+    {
+      "invariantFailed": "no over-counted posts"
+    },
+    {
+      "invariantFailed": "no under-counted posts"
+    }
+  ],
+  "control": {
+    "description": "same run without the crash",
+    "dropCrash": true
+  }
+}

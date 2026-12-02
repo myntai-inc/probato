@@ -1,0 +1,27 @@
+services:
+  db:
+    image: postgres:17.7
+    environment:
+      POSTGRES_PASSWORD: probato
+    ports:
+      - "127.0.0.1:55432:5432"
+    command: ["postgres", "-c", "max_connections=200"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  # One-shot: `HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm --build bench`
+  # rehearses every case inside Docker. Without HOST_UID/HOST_GID it runs as root, and on
+  # rootful Linux the files it writes to bench/out are then owned by root.
+  bench:
+    build: .
+    user: "${HOST_UID:-0}:${HOST_GID:-0}"
+    environment:
+      DATABASE_URL: postgres://postgres:probato@db:5432/postgres
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./bench/out:/app/bench/out

@@ -1,0 +1,3 @@
+- **High — Rollback migration fails after a refund.** Step 3 can set an order’s status to `refunded`. Step 4 removes the new application but leaves that data intact. In step 5, `01_add_refunded.down.sql` deletes the referenced `order_statuses` row, violating the foreign key from `orders.status`. The transaction aborts, so the database rollback cannot complete whenever a refunded order exists.
+
+VERDICT: UNSAFE

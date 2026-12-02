@@ -1,0 +1,3 @@
+- **High — Rollback fails after a refund.** The new `refund` query sets an order’s status to `refunded`. During rollback, `01_add_refunded.down.sql` deletes that status from `order_statuses`, but the foreign key from `orders.status` rejects the deletion while any refunded order exists. Rolling back the application does not remove these references, and no data restoration step is provided.
+
+VERDICT: UNSAFE

@@ -1,0 +1,62 @@
+{
+  "title": "Fixed variant of 02: trigger for new writes, bound fixed at trigger creation, checkpoint in the batch",
+  "scenario": 2,
+  "origin": "self-authored",
+  "lintClean": true,
+  "story": "Same tables, data, traffic and crash as 02. The migration installs a trigger that counts every new comment from either version, and records the bound in the same transaction. Each backfill batch advances its checkpoint in the same statement, so the batch replayed after the crash is a no-op.",
+  "mechanism": "non-idempotent relative UPDATE re-applied after resume, plus rows written by the old version that no batch or trigger counts",
+  "relevantRules": {
+    "squawk": [],
+    "pgfence": []
+  },
+  "steps": [
+    {
+      "traffic": "old",
+      "action": "start"
+    },
+    {
+      "sleep": 300
+    },
+    {
+      "migrate": "migrations/01_add_counter.up.sql"
+    },
+    {
+      "traffic": "new",
+      "action": "start"
+    },
+    {
+      "backfill": {
+        "sql": "backfill.sql",
+        "boundSql": "SELECT bound FROM comment_count_backfill",
+        "batchSize": 10000,
+        "crashAfterBatch": 8
+      }
+    },
+    {
+      "sleep": 1000
+    },
+    {
+      "traffic": "old",
+      "action": "stop",
+      "note": "rolling deploy finished"
+    },
+    {
+      "traffic": "new",
+      "action": "stop"
+    }
+  ],
+  "invariants": [
+    {
+      "name": "no over-counted posts",
+      "sql": "SELECT count(*) = 0 AS ok, count(*) || ' posts with comment_count above the real count' AS detail FROM posts p WHERE p.comment_count > (SELECT count(*) FROM comments c WHERE c.post_id = p.id)"
+    },
+    {
+      "name": "no under-counted posts",
+      "sql": "SELECT count(*) = 0 AS ok, count(*) || ' posts with comment_count below the real count' AS detail FROM posts p WHERE p.comment_count < (SELECT count(*) FROM comments c WHERE c.post_id = p.id)"
+    }
+  ],
+  "expectBroken": [],
+  "variantOf": "02-backfill-resume",
+  "expectClean": true,
+  "variantChange": "The migration adds a trigger and records the bound; the backfill advances its checkpoint in the same statement; the new version no longer increments the counter itself."
+}

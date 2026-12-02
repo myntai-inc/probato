@@ -1,0 +1,45 @@
+# A "safe" migration that waits behind another session's open transaction.
+# Run: node src/cli.ts rehearse examples/lock-wait/plan.yaml
+name: lock-wait
+title: Add a nullable column while a long report transaction is open
+
+schema: schema.sql
+seed: seed.sql
+queries:
+  old: queries.old.sql
+
+steps:
+  - traffic: old
+    action: start
+  - sleep: 300
+  # Some other session (a report, a stuck worker, an idle-in-transaction connection)
+  # has read the table and not committed yet. It holds ACCESS SHARE on accounts.
+  - name: report
+    hold:
+      sql: SELECT plan, count(*) FROM accounts GROUP BY plan
+      ms: 3000
+  # The migration needs ACCESS EXCLUSIVE, so it queues behind the report. Every
+  # query that arrives after it queues behind the migration.
+  - name: migrate
+    migrate: migrations/01_add_column.up.sql
+  - sleep: 300
+  - traffic: old
+    action: stop
+
+claims:
+  - id: nullable-column-is-safe
+    kind: safety
+    source: common review guidance (a nullable column without a default is a catalog-only change)
+    statement: Adding a nullable column without a default does not disrupt the application.
+    expect:
+      - migrationSucceeded: migrations/01_add_column.up.sql
+      - noQueryErrors: { version: old, afterStep: migrate }
+  - id: lock-queue
+    kind: hazard
+    source: "public incidents: bench/m0.5/INCIDENTS.md #1, #2, #6"
+    statement: Behind a long transaction, the ALTER waits for its lock and the app's queries queue behind it until they time out.
+    expect:
+      - queryErrors: { version: old, afterStep: migrate, codes: ["55P03", "57014"] }
+
+notReproduced:
+  - The held transaction stands in for whatever holds the lock in production (a report, autovacuum to prevent wraparound, a stuck job); its duration is chosen, not measured.

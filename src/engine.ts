@@ -327,7 +327,7 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
   const running = new Set<Version>();
   const holds: { res: StepResult; released: Promise<HoldFailure | undefined> }[] = [];
   try {
-    log(`  database ${database} on ${result.server} (dropped and recreated)`);
+    log(`  database ${database} on ${result.server} (dropped and recreated on every run)`);
     const admin = await connectAdmin(adminUrl);
     let postgres: string;
     try {

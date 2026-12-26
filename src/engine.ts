@@ -11,6 +11,7 @@ import { describeStep, readPlanFile, type Plan, type Step, type Version } from "
 import { judgeClaims, type ClaimResult } from "./claims.ts";
 import { notReproduced } from "./report.ts";
 
+/** The compose service. `$DATABASE_URL` is never read: rehearsing drops and creates databases, and that variable often names a real server. */
 export const DEFAULT_DATABASE_URL = "postgres://postgres:probato@localhost:55432/postgres";
 
 interface HoldFailure {
@@ -50,6 +51,8 @@ export interface Conditions {
 export interface RehearsalResult {
   plan: { name: string; title: string; dir: string };
   database: string;
+  /** host:port the rehearsal connected to. Never the URL, which can carry a password. */
+  server: string;
   startedAt: string;
   finishedAt: string;
   conditions?: Conditions;
@@ -106,6 +109,39 @@ function dbUrl(adminUrl: string, name: string): string {
 
 export function databaseName(plan: Plan, suffix = ""): string {
   return `probato_${plan.name.replace(/[^a-z0-9]/gi, "_").toLowerCase()}`.slice(0, 50) + suffix;
+}
+
+/** host:port that `url` resolves to, without connecting. Safe to print: no user, password or database. */
+export function serverAddress(url: string): string {
+  const { host, port } = new pg.Client({ connectionString: url });
+  return `${host}:${port}`;
+}
+
+/** Probato itself cannot go on; the message is complete and needs no SQLSTATE in front. */
+class RehearsalStop extends Error {}
+
+/** Open the admin connection, naming the server when nothing listens there. */
+async function connectAdmin(url: string): Promise<pg.Client> {
+  try {
+    return await connect(url, "admin");
+  } catch (e) {
+    if ((e as { code?: string }).code !== "ECONNREFUSED") throw e;
+    const hint = url === DEFAULT_DATABASE_URL ? "; start the disposable database with `docker compose up -d --wait db`" : "";
+    throw Object.assign(new Error(`nothing is listening on ${serverAddress(url)}${hint}`), { code: "ECONNREFUSED" });
+  }
+}
+
+/**
+ * Migration files and held SQL run inside BEGIN ... COMMIT. A statement that refuses
+ * that (CREATE INDEX CONCURRENTLY and VACUUM: 25001; a DO block or procedure that
+ * commits: 2D000) fails because of how Probato runs it, so the failure says nothing
+ * about the change. Returns why the rehearsal has to stop, or undefined.
+ */
+export function transactionLimit(r: StepResult): string | undefined {
+  if (r.ok || (r.code !== "25001" && r.code !== "2D000")) return undefined;
+  if (!("migrate" in r.step || "hold" in r.step)) return undefined;
+  const what = "migrate" in r.step ? "each migration file" : "a hold's SQL";
+  return `step ${r.index} (${describeStep(r.step)}) has a statement that cannot run inside a transaction, and Probato runs ${what} in one. This is a limit of Probato, not a finding about the change. Postgres said: ${r.error}`;
 }
 
 /** Apply one migration file in its own transaction, retrying on lock_timeout if asked to. */
@@ -274,6 +310,7 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
     // Relative, so a shared report does not carry the author's home directory.
     plan: { name: plan.name, title: plan.title, dir: relative(process.cwd(), plan.dir) || "." },
     database,
+    server: serverAddress(adminUrl),
     startedAt,
     finishedAt: startedAt,
     steps: [],
@@ -290,12 +327,16 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
   const running = new Set<Version>();
   const holds: { res: StepResult; released: Promise<HoldFailure | undefined> }[] = [];
   try {
-    const postgres = await withClient(adminUrl, "admin", async (admin) => {
-      const v = (await admin.query("SHOW server_version")).rows[0].server_version as string;
+    log(`  database ${database} on ${result.server} (dropped and recreated)`);
+    const admin = await connectAdmin(adminUrl);
+    let postgres: string;
+    try {
+      postgres = (await admin.query("SHOW server_version")).rows[0].server_version as string;
       await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
       await admin.query(`CREATE DATABASE ${database}`);
-      return v;
-    });
+    } finally {
+      await admin.end().catch(() => {});
+    }
     const url = dbUrl(adminUrl, database);
     await withClient(url, "setup", async (setup) => {
       await setup.query(readPlanFile(plan, plan.schema));
@@ -349,6 +390,9 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
       res.ms = Math.round(performance.now() - t0);
       result.steps.push(res);
       log(`  [${index}] ${describeStep(step)}: ${res.ok ? "ok" : `FAILED ${res.error}`} (${res.ms}ms)${res.detail ? `\n        ${res.detail}` : ""}`);
+      // The procedure under test never ran, so nothing after this step could support a verdict.
+      const limit = transactionLimit(res);
+      if (limit) throw new RehearsalStop(limit);
     }
     for (const v of running) await apps[v]!.stop();
     running.clear();
@@ -363,7 +407,7 @@ export async function rehearse(plan: Plan, opts: RehearseOptions = {}): Promise<
     for (const inv of plan.invariants) if (!checked.has(inv.name)) result.invariants.push(await evalInvariant(url, inv));
     result.conditions.tables = await countRows(url);
   } catch (e) {
-    result.error = errText(e);
+    result.error = e instanceof RehearsalStop ? e.message : errText(e);
   } finally {
     for (const v of running) await apps[v]!.stop().catch(() => {});
     await Promise.allSettled(holds.map((h) => h.released));

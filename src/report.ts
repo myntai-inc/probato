@@ -36,7 +36,7 @@ function checkName(c: CheckResult["check"]): string {
 export function markdownReport(plan: Plan, r: RehearsalResult): string {
   const md: string[] = [];
   md.push(`# Probato rehearsal: ${plan.title}`, "");
-  md.push(`Plan \`${plan.name}\`, rehearsed ${r.startedAt} to ${r.finishedAt} on PostgreSQL ${r.conditions?.postgres ?? "?"} (database \`${r.database}\`).`, "");
+  md.push(`Plan \`${plan.name}\`, rehearsed ${r.startedAt} to ${r.finishedAt} on PostgreSQL ${r.conditions?.postgres ?? "?"} (database \`${r.database}\` on \`${r.server}\`).`, "");
   if (r.error) md.push(`**The rehearsal stopped early:** ${esc(r.error)}`, "");
 
   md.push("## Claims", "");

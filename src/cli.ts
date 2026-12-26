@@ -23,8 +23,9 @@ Rehearse each plan against a disposable database and judge its claims.
 
 Options:
   --out DIR            where to write <name>.md and <name>.json (default: probato-out)
-  --database-url URL   admin connection; a database per plan is created there
-                       (default: $DATABASE_URL or ${DEFAULT_DATABASE_URL})
+  --database-url URL   admin connection to a disposable server; database probato_<name>
+                       is dropped and recreated there for each plan. $DATABASE_URL is
+                       not used (default: ${DEFAULT_DATABASE_URL})
   -h, --help           show this help`;
 
 function loadAny(arg: string): Plan {
@@ -73,7 +74,7 @@ async function main(argv: string[]): Promise<number> {
 
   const out = resolve(values.out!);
   mkdirSync(out, { recursive: true });
-  const databaseUrl = values["database-url"] ?? process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
+  const databaseUrl = values["database-url"] ?? DEFAULT_DATABASE_URL;
   let refuted = false;
   let undecided = false;
   for (const plan of plans) {

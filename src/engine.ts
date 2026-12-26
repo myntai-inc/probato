@@ -114,7 +114,7 @@ export function databaseName(plan: Plan, suffix = ""): string {
 /** host:port that `url` resolves to, without connecting. Safe to print: no user, password or database. */
 export function serverAddress(url: string): string {
   const { host, port } = new pg.Client({ connectionString: url });
-  return `${host}:${port}`;
+  return `${host.includes(":") ? `[${host}]` : host}:${port}`;
 }
 
 /** Probato itself cannot go on; the message is complete and needs no SQLSTATE in front. */

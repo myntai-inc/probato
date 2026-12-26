@@ -54,6 +54,11 @@ async function main(argv: string[]): Promise<number> {
     console.error(USAGE);
     return 2;
   }
+  // pg would fall back to PGHOST and PGPORT, so an unset variable in the command line must not get that far.
+  if (values["database-url"]?.trim() === "") {
+    console.error("--database-url is empty");
+    return 2;
+  }
   let plans: Plan[];
   try {
     plans = files.map(loadAny);

@@ -16,9 +16,13 @@ const TRAP = `data:text/javascript,${encodeURIComponent(
   'import net from "node:net"; import fs from "node:fs"; net.Socket.prototype.connect = (port, host) => { fs.writeSync(1, `CONNECT ${host}:${port}\\n`); process.exit(0); };',
 )}`;
 
-function firstConnection(args: string[], env: Record<string, string>): string {
+function run(args: string[], env: Record<string, string>) {
   const { PROBATO_DATABASE_URL: _, ...inherited } = process.env;
-  const r = spawnSync(process.execPath, ["--import", TRAP, ...args], { cwd: ROOT, encoding: "utf8", env: { ...inherited, ...env } });
+  return spawnSync(process.execPath, ["--import", TRAP, ...args], { cwd: ROOT, encoding: "utf8", env: { ...inherited, ...env } });
+}
+
+function firstConnection(args: string[], env: Record<string, string>): string {
+  const r = run(args, env);
   const m = /^CONNECT (.*)$/m.exec(r.stdout);
   assert.ok(m, `no connection attempt:\n${r.stdout}${r.stderr}`);
   return m[1]!;
@@ -35,4 +39,13 @@ test("cli: DATABASE_URL is ignored, --database-url is used", () => {
 test("bench: DATABASE_URL is ignored, PROBATO_DATABASE_URL is used", () => {
   assert.equal(firstConnection(["bench/src/rehearse.ts", "04"], decoy), "localhost:55432");
   assert.equal(firstConnection(["bench/src/rehearse.ts", "04"], { ...decoy, PROBATO_DATABASE_URL: "postgres://u:p@db.invalid:5432/x" }), "db.invalid:5432");
+});
+
+test("an empty URL never falls through to PGHOST", () => {
+  const pg = { PGHOST: "decoy.invalid", PGPORT: "6543" };
+  const r = run([...cli(), "--database-url", ""], pg);
+  assert.equal(r.status, 2);
+  assert.doesNotMatch(r.stdout, /CONNECT/);
+  assert.match(r.stderr, /--database-url is empty/);
+  assert.equal(firstConnection(["bench/src/rehearse.ts", "04"], { ...pg, PROBATO_DATABASE_URL: "" }), "localhost:55432");
 });

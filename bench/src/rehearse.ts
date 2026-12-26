@@ -104,7 +104,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`no case.json found${process.argv[2] ? ` for prefix "${process.argv[2]}"` : ""} in the cases folder`);
     process.exit(1);
   }
-  const databaseUrl = process.env.PROBATO_DATABASE_URL ?? DEFAULT_DATABASE_URL;
+  const databaseUrl = process.env.PROBATO_DATABASE_URL?.trim() || DEFAULT_DATABASE_URL;
   const reports = join(OUT_DIR, "reports");
   mkdirSync(reports, { recursive: true });
   console.log(`rehearsing on ${serverAddress(databaseUrl)} (each case's probato_* database is dropped and recreated)`);

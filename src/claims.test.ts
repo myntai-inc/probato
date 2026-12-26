@@ -214,6 +214,7 @@ test("the server address and the report show host and port, never credentials", 
   assert.equal(serverAddress(DEFAULT_DATABASE_URL), "localhost:55432");
   const server = serverAddress("postgres://alice:s3cret@db.example:6543/app");
   assert.equal(server, "db.example:6543");
+  assert.equal(serverAddress("postgres://u:p@[::1]:5433/x"), "[::1]:5433");
   const p = plan([]);
   assert.match(markdownReport(p, result(p, { server })), /\(database `x` on `db\.example:6543`\)/);
 });

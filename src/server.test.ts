@@ -10,6 +10,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { serverAddress } from "./engine.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TRAP = `data:text/javascript,${encodeURIComponent(
@@ -41,11 +42,16 @@ test("bench: DATABASE_URL is ignored, PROBATO_DATABASE_URL is used", () => {
   assert.equal(firstConnection(["bench/src/rehearse.ts", "04"], { ...decoy, PROBATO_DATABASE_URL: "postgres://u:p@db.invalid:5432/x" }), "db.invalid:5432");
 });
 
-test("an empty URL never falls through to PGHOST", () => {
+test("a URL that names no server never falls through to PGHOST", () => {
   const pg = { PGHOST: "decoy.invalid", PGPORT: "6543" };
-  const r = run([...cli(), "--database-url", ""], pg);
-  assert.equal(r.status, 2);
-  assert.doesNotMatch(r.stdout, /CONNECT/);
-  assert.match(r.stderr, /--database-url is empty/);
+  for (const url of ["", " ", "localhost:5432/x", "db.example", "postgres:///x", "postgres://u:s3cret@/x"]) {
+    const r = run([...cli(), "--database-url", url], pg);
+    assert.equal(r.status, 2, url);
+    assert.doesNotMatch(r.stdout, /CONNECT/, url);
+    assert.match(r.stderr, /--database-url: the database URL must name its server/);
+    assert.doesNotMatch(r.stderr, /s3cret/);
+    if (url.trim()) assert.doesNotMatch(run(["bench/src/rehearse.ts", "04"], { ...pg, PROBATO_DATABASE_URL: url }).stdout, /CONNECT/, url);
+  }
+  assert.equal(serverAddress("postgres:///x?host=/tmp&port=5433"), "/tmp:5433");
   assert.equal(firstConnection(["bench/src/rehearse.ts", "04"], { ...pg, PROBATO_DATABASE_URL: "" }), "localhost:55432");
 });

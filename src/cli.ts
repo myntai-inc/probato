@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadPlan, PlanError, type Plan } from "./plan.ts";
 import { loadCasePlan } from "./legacy.ts";
-import { databaseName, rehearse, DEFAULT_DATABASE_URL } from "./engine.ts";
+import { databaseName, rehearse, serverAddress, DEFAULT_DATABASE_URL } from "./engine.ts";
 import { markdownReport } from "./report.ts";
 import { VERDICT_TEXT } from "./claims.ts";
 
@@ -54,9 +54,11 @@ async function main(argv: string[]): Promise<number> {
     console.error(USAGE);
     return 2;
   }
-  // pg would fall back to PGHOST and PGPORT, so an unset variable in the command line must not get that far.
-  if (values["database-url"]?.trim() === "") {
-    console.error("--database-url is empty");
+  const databaseUrl = values["database-url"] ?? DEFAULT_DATABASE_URL;
+  try {
+    serverAddress(databaseUrl);
+  } catch (e) {
+    console.error(`--database-url: ${(e as Error).message}`);
     return 2;
   }
   let plans: Plan[];
@@ -79,7 +81,6 @@ async function main(argv: string[]): Promise<number> {
 
   const out = resolve(values.out!);
   mkdirSync(out, { recursive: true });
-  const databaseUrl = values["database-url"] ?? DEFAULT_DATABASE_URL;
   let refuted = false;
   let undecided = false;
   for (const plan of plans) {

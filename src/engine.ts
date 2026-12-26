@@ -111,8 +111,16 @@ export function databaseName(plan: Plan, suffix = ""): string {
   return `probato_${plan.name.replace(/[^a-z0-9]/gi, "_").toLowerCase()}`.slice(0, 50) + suffix;
 }
 
-/** host:port that `url` resolves to, without connecting. Safe to print: no user, password or database. */
+/**
+ * host:port that `url` resolves to, without connecting. Safe to print: no user, password or database.
+ * Throws unless the URL names its server: pg fills a missing host from PGHOST, so an empty
+ * string or `localhost:5432/x` (no scheme) would reach a server nobody named.
+ */
 export function serverAddress(url: string): string {
+  const u = /^postgres(ql)?:\/\//i.test(url) && URL.canParse(url) ? new URL(url) : undefined;
+  if (!u?.hostname && !u?.searchParams.get("host")) {
+    throw new Error("the database URL must name its server, for example postgres://user:password@localhost:5432/postgres");
+  }
   const { host, port } = new pg.Client({ connectionString: url });
   return `${host.includes(":") ? `[${host}]` : host}:${port}`;
 }

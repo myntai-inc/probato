@@ -11,6 +11,10 @@ Probato does not look for problems on its own. Finding them is what reviews and 
 Requirements: Docker and Node 24+.
 
 ```bash
+git clone https://github.com/myntai-inc/probato.git && cd probato
+```
+
+```bash
 npm ci
 ```
 
@@ -22,7 +26,17 @@ docker compose up -d --wait db
 node src/cli.ts rehearse examples/lock-wait/plan.yaml examples/lock-wait/plan-fixed.yaml
 ```
 
-A directory argument uses its `plan.yaml`, or else a bench `case.json`. Each plan gets its own database on the server (`--database-url`, default `$DATABASE_URL` or the compose service on `localhost:55432`). Each plan also gets two reports, `probato-out/<name>.md` and `probato-out/<name>.json` (set the folder with `--out`). The command also accepts a bench case directory or `case.json`, so `node src/cli.ts rehearse bench/cases/*/` rehearses the bench.
+When you are done, remove the database container and its data:
+
+```bash
+docker compose down -v
+```
+
+By default the rehearsal runs on the compose service at `localhost:55432`. To use another server, pass `--database-url`. A `DATABASE_URL` in your shell is ignored, because it often names a real server.
+
+**Only point `--database-url` at a disposable server.** For each plan, Probato drops the database `probato_<name>` if it exists, disconnecting its sessions, and creates it again. It leaves that database in place afterwards. The output and the report name the server (host and port, never the credentials).
+
+A directory argument uses its `plan.yaml`, or else a bench `case.json`. Each plan gets two reports, `probato-out/<name>.md` and `probato-out/<name>.json` (set the folder with `--out`). The command also accepts a bench case directory or `case.json`, so `node src/cli.ts rehearse bench/cases/*/` rehearses the bench.
 
 Exit codes:
 
@@ -42,7 +56,7 @@ A reproduced hazard does not change the exit code. Checking that hazard was the 
 | hazard | **Not reproduced under these conditions** | At least one expected failure was not observed. This is not proof of safety. |
 | safety | **Safety claim held under these conditions** | Every condition under `expect` held. |
 | safety | **Safety claim refuted** | At least one condition was violated. The report shows the evidence. |
-| either | **Inconclusive** | The rehearsal cannot decide. The rehearsal stopped early, an invariant query failed, an app version ran no queries in the window, or it already had errors before the window. A claim is also inconclusive when a step it does not name failed (for example a backfill, or a held transaction whose COMMIT failed), unless a safety claim's own condition was violated, which refutes it. |
+| either | **Inconclusive** | The rehearsal cannot decide. The rehearsal stopped early (see also [Transactions](#transactions)), an invariant query failed, an app version ran no queries in the window, or it already had errors before the window. A claim is also inconclusive when a step it does not name failed (for example a backfill, or a held transaction whose COMMIT failed), unless a safety claim's own condition was violated, which refutes it. |
 
 Every report ends with **conditions not reproduced**. These are the real row counts and distribution, the real traffic shape, replicas, extensions, connection pooling, host timing and other sessions, plus anything the plan adds. "Held" and "not reproduced" mean only that the claim held, or the failure did not appear, under the conditions that were rehearsed.
 
@@ -112,6 +126,12 @@ notReproduced:                     # optional: limits specific to this plan, add
 
 `afterStep` takes a step index or a step name. The window starts at that step and runs to the end of the rehearsal. A claim that names a missing invariant, migration or step makes the plan invalid, and so does an unknown key anywhere in the plan. A typo is never reported as "not reproduced", and a misspelt option such as `lockTimeoutMS` never rehearses a different procedure without saying so. An invariant named by a `check` step is evaluated there and not again at the end; the evidence says which.
 
+#### Transactions
+
+Each migration file runs in one transaction, and so does a `hold`. A statement that Postgres refuses to run there cannot be rehearsed yet: `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `REINDEX CONCURRENTLY`, `VACUUM`, or a `DO` block or procedure that commits. When Probato meets one, it stops that plan's rehearsal, reports every claim as **inconclusive** and exits with 2. That is a limit of Probato and says nothing about whether the migration is safe.
+
+#### Queries
+
 Application queries go in a SQL file. Each query is introduced by `-- name:` and, if it takes parameters, `-- params:` with one generator per `$n`: `int:<min>:<max>`, `email`, `text`, or `pick:<a>,<b>,...`.
 
 ```sql
@@ -134,7 +154,7 @@ INSERT INTO accounts (email) VALUES ($1);
 npm test
 ```
 
-This runs offline tests of the verdict logic and of plan validation. They need no database.
+This runs offline tests of the verdict logic, of plan validation and of which server is used. They need no database.
 
 ## Bench
 

@@ -19,7 +19,7 @@ services:
     build: .
     user: "${HOST_UID:-0}:${HOST_GID:-0}"
     environment:
-      DATABASE_URL: postgres://postgres:probato@db:5432/postgres
+      PROBATO_DATABASE_URL: postgres://postgres:probato@db:5432/postgres
     depends_on:
       db:
         condition: service_healthy

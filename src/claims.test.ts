@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { judgeClaims } from "./claims.ts";
 import { PlanError, validatePlan, type Claim, type Plan } from "./plan.ts";
 import { DEFAULT_TRAFFIC, type PhaseStats } from "./traffic.ts";
-import type { RehearsalResult } from "./engine.ts";
+import { DEFAULT_DATABASE_URL, serverAddress, transactionLimit, type RehearsalResult, type StepResult } from "./engine.ts";
+import { markdownReport } from "./report.ts";
 
 function fixtureDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "probato-test-"));
@@ -37,6 +38,7 @@ function result(p: Plan, over: Partial<RehearsalResult> = {}): RehearsalResult {
   return {
     plan: { name: p.name, title: p.title, dir: p.dir },
     database: "x",
+    server: "localhost:55432",
     startedAt: "",
     finishedAt: "",
     steps: p.steps.map((step, index) => ({ index, step, ok: true, ms: 1 })),
@@ -193,4 +195,26 @@ test("validation: unknown keys and wrong types are plan errors, not defaults", (
     f(p);
     assert.throws(() => validatePlan(p), PlanError, f.toString());
   }
+});
+
+test("a statement that cannot run in a transaction stops the rehearsal; other failures do not", () => {
+  const step = (over: Partial<StepResult>): StepResult => ({ index: 1, step: { migrate: "m/01.sql" }, ok: false, ms: 1, ...over });
+  const cic = step({ code: "25001", error: "25001 CREATE INDEX CONCURRENTLY cannot run inside a transaction block" });
+  assert.match(transactionLimit(cic)!, /step 1 .*m\/01\.sql.*limit of Probato, not a finding.*CREATE INDEX CONCURRENTLY/);
+  assert.ok(transactionLimit(step({ code: "2D000", error: "2D000 invalid transaction termination" })));
+  assert.ok(transactionLimit({ ...cic, step: { hold: { sql: "VACUUM", ms: 1 } } }));
+  // A lock timeout or a failed constraint is evidence about the change.
+  for (const code of ["55P03", "23514", undefined]) assert.equal(transactionLimit(step({ code, error: "x" })), undefined);
+  // Backfill batches are not wrapped in a transaction, so there the failure is real.
+  assert.equal(transactionLimit({ ...cic, step: { backfill: { sql: "b.sql", boundSql: "x", batchSize: 1 } } }), undefined);
+  assert.equal(transactionLimit(step({ ok: true })), undefined);
+});
+
+test("the server address and the report show host and port, never credentials", () => {
+  assert.equal(serverAddress(DEFAULT_DATABASE_URL), "localhost:55432");
+  const server = serverAddress("postgres://alice:s3cret@db.example:6543/app");
+  assert.equal(server, "db.example:6543");
+  assert.equal(serverAddress("postgres://u:p@[::1]:5433/x"), "[::1]:5433");
+  const p = plan([]);
+  assert.match(markdownReport(p, result(p, { server })), /\(database `x` on `db\.example:6543`\)/);
 });

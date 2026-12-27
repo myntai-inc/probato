@@ -58,6 +58,11 @@ step (`probato-trace:<case>-<n>`) whose `template1` holds the schema plus the
 earlier steps. Remove them afterwards with
 `docker image rm $(docker images -q probato-trace)`.
 
+To rehearse on another disposable server, set `PROBATO_DATABASE_URL` for
+`npm run bench`. The Docker command above always uses the compose service.
+`DATABASE_URL` is ignored by both. The run drops and recreates one `probato_*` database per case (two for
+a case with a control run).
+
 pgfence sends anonymous usage telemetry by default. The scoring script sets
 `DO_NOT_TRACK=1` and `PGFENCE_TELEMETRY=0` for every pgfence call.
 

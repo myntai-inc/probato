@@ -11,14 +11,14 @@
  * bench/out/reports/.
  *
  * Usage: node bench/src/rehearse.ts [case-prefix]
- * Env:   DATABASE_URL (default postgres://postgres:probato@localhost:55432/postgres)
+ * Env:   PROBATO_DATABASE_URL (a disposable server; DATABASE_URL is not used; default postgres://postgres:probato@localhost:55432/postgres)
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadCases, OUT_DIR, type CaseSpec } from "./cases.ts";
 import { loadCasePlan } from "../../src/legacy.ts";
-import { rehearse as rehearsePlan, type InvariantResult, type RehearsalResult, type StepResult } from "../../src/engine.ts";
+import { DEFAULT_DATABASE_URL, rehearse as rehearsePlan, serverAddress, type InvariantResult, type RehearsalResult, type StepResult } from "../../src/engine.ts";
 import { markdownReport } from "../../src/report.ts";
 import { VERDICT_TEXT, type ClaimResult } from "../../src/claims.ts";
 import { describeStep, type FailureExpectation } from "../../src/plan.ts";
@@ -104,9 +104,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`no case.json found${process.argv[2] ? ` for prefix "${process.argv[2]}"` : ""} in the cases folder`);
     process.exit(1);
   }
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = process.env.PROBATO_DATABASE_URL?.trim() || DEFAULT_DATABASE_URL;
   const reports = join(OUT_DIR, "reports");
   mkdirSync(reports, { recursive: true });
+  console.log(`rehearsing on ${serverAddress(databaseUrl)} (each case's probato_* database is dropped and recreated)`);
   const results: CaseResult[] = [];
   for (const c of cases) {
     const plan = loadCasePlan(c.dir);
